@@ -1,0 +1,348 @@
+import MetalKit
+import QuartzCore
+
+enum RendererError: LocalizedError {
+    case noDevice
+    case setupFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .noDevice: "Metal が使える GPU が見つかりません"
+        case .setupFailed(let s): "描画の準備に失敗しました: \(s)"
+        }
+    }
+}
+
+/// 編集画面と出力ウィンドウで共有する描画器。
+@MainActor
+final class Renderer {
+    static let colorFormat: MTLPixelFormat = .bgra8Unorm
+    static let depthStencilFormat: MTLPixelFormat = .depth32Float_stencil8
+
+    let device: MTLDevice
+    let media: MediaLibrary
+    private let queue: MTLCommandQueue
+    private let surfacePipeline: MTLRenderPipelineState
+    private let overlayPipeline: MTLRenderPipelineState
+    private let stencilPipeline: MTLRenderPipelineState
+    private let dsOff: MTLDepthStencilState
+    private let dsInvert: MTLDepthStencilState
+    private let dsInside: MTLDepthStencilState
+    private let dsOutside: MTLDepthStencilState
+    private let dsReset: MTLDepthStencilState
+    private let dummyTexture: MTLTexture
+    private let startTime = CACurrentMediaTime()
+
+    /// 面の分割結果のキャッシュ（面が変わらなければ再計算しない）。
+    private var meshCache: [UUID: (surface: Surface, mesh: SurfaceMesh)] = [:]
+
+    private struct SurfaceUniforms {
+        var color: SIMD4<Float>
+        var feather: SIMD4<Float>
+        var params: SIMD4<Float>
+        var params2: SIMD4<Float>
+    }
+
+    init() throws {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+            throw RendererError.noDevice
+        }
+        self.device = device
+        self.queue = queue
+        media = MediaLibrary(device: device)
+
+        let library: MTLLibrary
+        do {
+            library = try device.makeLibrary(source: Shaders.source, options: nil)
+        } catch {
+            throw RendererError.setupFailed("シェーダー: \(error.localizedDescription)")
+        }
+
+        func pipeline(_ vertex: String, _ fragment: String, writeColor: Bool) throws -> MTLRenderPipelineState {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = library.makeFunction(name: vertex)
+            d.fragmentFunction = library.makeFunction(name: fragment)
+            let ca = d.colorAttachments[0]!
+            ca.pixelFormat = Renderer.colorFormat
+            if writeColor {
+                ca.isBlendingEnabled = true
+                ca.sourceRGBBlendFactor = .one
+                ca.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                ca.sourceAlphaBlendFactor = .one
+                ca.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            } else {
+                ca.writeMask = []
+            }
+            d.depthAttachmentPixelFormat = Renderer.depthStencilFormat
+            d.stencilAttachmentPixelFormat = Renderer.depthStencilFormat
+            return try device.makeRenderPipelineState(descriptor: d)
+        }
+
+        do {
+            surfacePipeline = try pipeline("surface_vertex", "surface_fragment", writeColor: true)
+            overlayPipeline = try pipeline("overlay_vertex", "overlay_fragment", writeColor: true)
+            stencilPipeline = try pipeline("overlay_vertex", "overlay_fragment", writeColor: false)
+        } catch {
+            throw RendererError.setupFailed(error.localizedDescription)
+        }
+
+        func depthStencil(_ compare: MTLCompareFunction?, _ pass: MTLStencilOperation = .keep) -> MTLDepthStencilState {
+            let d = MTLDepthStencilDescriptor()
+            d.depthCompareFunction = .always
+            d.isDepthWriteEnabled = false
+            if let compare {
+                let s = MTLStencilDescriptor()
+                s.stencilCompareFunction = compare
+                s.stencilFailureOperation = .keep
+                s.depthFailureOperation = .keep
+                s.depthStencilPassOperation = pass
+                d.frontFaceStencil = s
+                d.backFaceStencil = s
+            }
+            return device.makeDepthStencilState(descriptor: d)!
+        }
+        dsOff = depthStencil(nil)
+        dsInvert = depthStencil(.always, .invert)   // 三角形ファンで奇数回塗られた所が内側
+        dsInside = depthStencil(.notEqual)          // 参照値 0 と異なる = 内側
+        dsOutside = depthStencil(.equal)            // 参照値 0 と同じ = 外側
+        dsReset = depthStencil(.always, .zero)
+
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+        td.usage = .shaderRead
+        guard let dummy = device.makeTexture(descriptor: td) else {
+            throw RendererError.setupFailed("テクスチャ")
+        }
+        dummyTexture = dummy
+    }
+
+    // MARK: - 描画
+
+    /// - Parameters:
+    ///   - margin: キャンバスの周りの余白（ピクセル）。
+    ///   - pointScale: 1ポイントあたりのピクセル数。
+    func draw(in view: MTKView, model: AppModel, isOutput: Bool, margin: CGFloat, pointScale: CGFloat) {
+        guard let rpd = view.currentRenderPassDescriptor,
+              let drawable = view.currentDrawable,
+              let cb = queue.makeCommandBuffer() else { return }
+
+        let bg: Double = isOutput ? 0 : 0.11
+        rpd.colorAttachments[0].clearColor = MTLClearColor(red: bg, green: bg, blue: bg + 0.01, alpha: 1)
+        rpd.colorAttachments[0].loadAction = .clear
+        rpd.stencilAttachment.clearStencil = 0
+        rpd.stencilAttachment.loadAction = .clear
+        rpd.depthAttachment.loadAction = .clear
+
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
+
+        let project = model.project
+        let rect = canvasRect(in: view.drawableSize, aspect: project.aspect, margin: margin)
+        enc.setViewport(MTLViewport(
+            originX: rect.minX, originY: rect.minY, width: rect.width, height: rect.height, znear: 0, zfar: 1
+        ))
+
+        media.sync(project.media, playing: model.isPlaying)
+        let time = Float(CACurrentMediaTime() - startTime)
+
+        // 編集画面ではキャンバス部分を黒にする
+        if !isOutput {
+            var bgQuad = OverlayBuilder(pixelSize: rect.size)
+            bgQuad.quad(P2(0, 0), P2(1, 0), P2(1, 1), P2(0, 1), SIMD4(0, 0, 0, 1))
+            drawOverlay(bgQuad.vertices, enc: enc, pipeline: overlayPipeline, depthStencil: dsOff)
+        }
+
+        // 面（配列の後ろほど上に重なる）
+        var meshes: [UUID: SurfaceMesh] = [:]
+        for surface in project.surfaces {
+            let mesh = cachedMesh(for: surface)
+            meshes[surface.id] = mesh
+            guard surface.visible else { continue }
+            drawSurface(surface, mesh: mesh, enc: enc, time: time)
+        }
+
+        // マスク
+        for mask in project.masks where mask.visible && mask.points.count >= 3 {
+            drawMask(mask, enc: enc)
+        }
+
+        // ガイド
+        if !isOutput || model.showGuidesOnOutput {
+            let overlay = buildGuides(model: model, meshes: meshes, pixelSize: rect.size,
+                                      pointScale: pointScale, isOutput: isOutput)
+            drawOverlay(overlay, enc: enc, pipeline: overlayPipeline, depthStencil: dsOff)
+        }
+
+        enc.endEncoding()
+        cb.present(drawable)
+        cb.commit()
+
+        // 削除された面のキャッシュを捨てる
+        if meshCache.count > project.surfaces.count {
+            let ids = Set(project.surfaces.map(\.id))
+            meshCache = meshCache.filter { ids.contains($0.key) }
+        }
+    }
+
+    func cachedMesh(for surface: Surface) -> SurfaceMesh {
+        if let c = meshCache[surface.id], c.surface == surface { return c.mesh }
+        let mesh = surface.tessellate()
+        meshCache[surface.id] = (surface, mesh)
+        return mesh
+    }
+
+    private func drawSurface(_ s: Surface, mesh: SurfaceMesh, enc: MTLRenderCommandEncoder, time: Float) {
+        guard !mesh.indices.isEmpty,
+              let vb = device.makeBuffer(bytes: mesh.vertices, length: mesh.vertices.count * MemoryLayout<Float>.stride),
+              let ib = device.makeBuffer(bytes: mesh.indices, length: mesh.indices.count * MemoryLayout<UInt32>.stride)
+        else { return }
+
+        let tex = s.source == .media ? media.texture(for: s.mediaID) : nil
+        var u = SurfaceUniforms(
+            color: s.color.simd,
+            feather: s.feather.simd,
+            params: SIMD4(Float(s.opacity), Float(s.feather.gamma), s.source.shaderValue, time),
+            params2: SIMD4(tex == nil ? 0 : 1, 0, 0, 0)
+        )
+        enc.setRenderPipelineState(surfacePipeline)
+        enc.setDepthStencilState(dsOff)
+        enc.setVertexBuffer(vb, offset: 0, index: 0)
+        enc.setFragmentBytes(&u, length: MemoryLayout<SurfaceUniforms>.stride, index: 0)
+        enc.setFragmentTexture(tex ?? dummyTexture, index: 0)
+        enc.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indices.count, indexType: .uint32,
+                                  indexBuffer: ib, indexBufferOffset: 0)
+    }
+
+    /// ステンシルで多角形（凹形も可）を塗る。
+    private func drawMask(_ mask: MaskShape, enc: MTLRenderCommandEncoder) {
+        var fan = OverlayBuilder(pixelSize: CGSize(width: 1, height: 1))
+        let p0 = mask.points[0]
+        for i in 1..<(mask.points.count - 1) {
+            fan.tri(p0, mask.points[i], mask.points[i + 1], SIMD4(0, 0, 0, 1))
+        }
+        var full = OverlayBuilder(pixelSize: CGSize(width: 1, height: 1))
+        full.quad(P2(-1, -1), P2(2, -1), P2(2, 2), P2(-1, 2), SIMD4(0, 0, 0, 1))
+
+        enc.setStencilReferenceValue(0)
+        drawOverlay(fan.vertices, enc: enc, pipeline: stencilPipeline, depthStencil: dsInvert)
+        drawOverlay(full.vertices, enc: enc, pipeline: overlayPipeline,
+                    depthStencil: mask.inverted ? dsOutside : dsInside)
+        drawOverlay(full.vertices, enc: enc, pipeline: stencilPipeline, depthStencil: dsReset)
+    }
+
+    private func drawOverlay(_ vertices: [Float], enc: MTLRenderCommandEncoder,
+                             pipeline: MTLRenderPipelineState, depthStencil: MTLDepthStencilState) {
+        guard !vertices.isEmpty,
+              let vb = device.makeBuffer(bytes: vertices, length: vertices.count * MemoryLayout<Float>.stride)
+        else { return }
+        enc.setRenderPipelineState(pipeline)
+        enc.setDepthStencilState(depthStencil)
+        enc.setVertexBuffer(vb, offset: 0, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertices.count / OverlayBuilder.floatsPerVertex)
+    }
+
+    // MARK: - ガイド
+
+    private func buildGuides(model: AppModel, meshes: [UUID: SurfaceMesh], pixelSize: CGSize,
+                             pointScale: CGFloat, isOutput: Bool) -> [Float] {
+        var b = OverlayBuilder(pixelSize: pixelSize)
+        let px = Double(pointScale)
+        let project = model.project
+
+        let selectedColor = SIMD4<Float>(0.15, 0.8, 1.0, 1.0)
+        let idleColor = SIMD4<Float>(1, 1, 1, 0.35)
+        let meshColor = SIMD4<Float>(1.0, 0.85, 0.2, 0.7)
+        let maskColor = SIMD4<Float>(1.0, 0.3, 0.45, 0.9)
+
+        if !isOutput {
+            b.polyline([P2(0, 0), P2(1, 0), P2(1, 1), P2(0, 1)], closed: true, width: 1 * px,
+                       color: SIMD4(1, 1, 1, 0.15))
+        }
+
+        for s in project.surfaces {
+            guard let mesh = meshes[s.id] else { continue }
+            let selected = model.selection == .surface(s.id)
+            if !selected && !s.visible { continue }
+            b.polyline(mesh.outline, closed: true, width: (selected ? 2 : 1) * px,
+                       color: selected ? selectedColor : idleColor)
+            if selected && model.editMode == .mesh {
+                for line in s.meshLines() {
+                    b.polyline(line, closed: false, width: 1 * px, color: meshColor)
+                }
+            }
+        }
+        for m in project.masks where m.points.count >= 2 {
+            let selected = model.selection == .mask(m.id)
+            if !selected && !m.visible { continue }
+            b.polyline(m.points, closed: true, width: (selected ? 2 : 1) * px,
+                       color: selected ? maskColor : maskColor * SIMD4(1, 1, 1, 0.5))
+        }
+
+        // 選択中の項目のハンドル
+        if let sel = model.selection {
+            let handles = model.handles(for: sel)
+            for (i, h) in handles.enumerated() {
+                let active = model.selectedPoint == i
+                b.handle(h, size: (active ? 12 : 9) * px,
+                         fill: active ? SIMD4(1, 0.55, 0.1, 1) : SIMD4(1, 1, 1, 1),
+                         border: SIMD4(0, 0, 0, 1), borderWidth: 1.5 * px)
+            }
+        }
+        return b.vertices
+    }
+}
+
+/// ガイド線やハンドルの三角形を作る。座標はキャンバス座標、太さはピクセル。
+struct OverlayBuilder {
+    static let floatsPerVertex = 8
+
+    let pixelSize: CGSize
+    var vertices: [Float] = []
+
+    init(pixelSize: CGSize) {
+        self.pixelSize = CGSize(width: max(pixelSize.width, 1), height: max(pixelSize.height, 1))
+    }
+
+    private var scale: P2 { P2(Double(pixelSize.width), Double(pixelSize.height)) }
+
+    mutating func vertex(_ p: P2, _ c: SIMD4<Float>) {
+        vertices += [Float(p.x), Float(p.y), 0, 1, c.x, c.y, c.z, c.w]
+    }
+
+    mutating func tri(_ a: P2, _ b: P2, _ c: P2, _ color: SIMD4<Float>) {
+        vertex(a, color); vertex(b, color); vertex(c, color)
+    }
+
+    mutating func quad(_ a: P2, _ b: P2, _ c: P2, _ d: P2, _ color: SIMD4<Float>) {
+        tri(a, b, c, color)
+        tri(a, c, d, color)
+    }
+
+    mutating func line(_ p: P2, _ q: P2, width: Double, color: SIMD4<Float>) {
+        let s = scale
+        let pp = p * s, qq = q * s
+        let dir = qq - pp
+        let len = simd_length(dir)
+        guard len > 1e-6 else { return }
+        let n = P2(-dir.y, dir.x) / len * (width / 2)
+        // 継ぎ目が欠けないよう少しだけ延ばす
+        let ext = dir / len * (width / 2)
+        let a = (pp - ext + n) / s, b = (qq + ext + n) / s
+        let c = (qq + ext - n) / s, d = (pp - ext - n) / s
+        quad(a, b, c, d, color)
+    }
+
+    mutating func polyline(_ pts: [P2], closed: Bool, width: Double, color: SIMD4<Float>) {
+        guard pts.count >= 2 else { return }
+        for i in 0..<(pts.count - 1) { line(pts[i], pts[i + 1], width: width, color: color) }
+        if closed { line(pts[pts.count - 1], pts[0], width: width, color: color) }
+    }
+
+    mutating func handle(_ p: P2, size: Double, fill: SIMD4<Float>, border: SIMD4<Float>, borderWidth: Double) {
+        let s = scale
+        func box(_ half: Double, _ color: SIMD4<Float>) {
+            let h = P2(half, half) / s
+            quad(p - h, P2(p.x + h.x, p.y - h.y), p + h, P2(p.x - h.x, p.y + h.y), color)
+        }
+        box(size / 2 + borderWidth, border)
+        box(size / 2, fill)
+    }
+}

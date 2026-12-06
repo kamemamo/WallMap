@@ -1,0 +1,130 @@
+import SwiftUI
+
+struct EditorView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationSplitView {
+            SidebarView()
+                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
+        } detail: {
+            VStack(spacing: 0) {
+                MappingCanvas(model: model)
+                    .frame(minWidth: 480, minHeight: 320)
+                Divider()
+                HintBar()
+            }
+            .inspector(isPresented: $model.showInspector) {
+                InspectorView()
+                    .inspectorColumnWidth(min: 280, ideal: 310, max: 420)
+            }
+            .toolbar { EditorToolbar() }
+        }
+        .navigationTitle(model.projectURL?.deletingPathExtension().lastPathComponent ?? "WallMap")
+        .alert("WallMap", isPresented: Binding(
+            get: { model.alertMessage != nil },
+            set: { if !$0 { model.alertMessage = nil } }
+        )) {
+            Button("OK") { model.alertMessage = nil }
+        } message: {
+            Text(model.alertMessage ?? "")
+        }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in model.addMedia(urls: [url]) }
+                }
+            }
+            return true
+        }
+    }
+}
+
+private struct EditorToolbar: ToolbarContent {
+    @Environment(AppModel.self) private var model
+
+    var body: some ToolbarContent {
+        @Bindable var model = model
+        ToolbarItemGroup(placement: .principal) {
+            Picker("編集モード", selection: $model.editMode) {
+                ForEach(EditMode.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .help("四隅: 台形補正 (⌘1) / メッシュ: 曲面に合わせる細かい変形 (⌘2)")
+        }
+        ToolbarItemGroup {
+            Button { model.addSurface() } label: { Label("面を追加", systemImage: "plus.rectangle") }
+                .help("面を追加 (⌘T)")
+            Button { model.addMask() } label: { Label("マスクを追加", systemImage: "rectangle.dashed") }
+                .help("マスクを追加 (⇧⌘M)")
+            Button { model.importMedia() } label: { Label("メディアを読み込む", systemImage: "photo.badge.plus") }
+                .help("動画・画像を読み込む (⌘I)")
+            Button { model.isPlaying.toggle() } label: {
+                Label(model.isPlaying ? "一時停止" : "再生", systemImage: model.isPlaying ? "pause.fill" : "play.fill")
+            }
+            .help("動画の再生 / 一時停止 (⌘R)")
+
+            Menu {
+                OutputMenuItems()
+            } label: {
+                Label(model.outputStatus.map { "出力: \($0)" } ?? "出力", systemImage: "videoprojector")
+            }
+            .help("出力先を選ぶ")
+
+            Toggle(isOn: $model.showGuidesOnOutput) {
+                Label("出力にガイド", systemImage: "squareshape.split.2x2.dotted")
+            }
+            .help("出力にもガイドを表示し、出力側でも操作できるようにする (⌘G)。本番中は切っておくと誤操作を防げます")
+
+            Button { model.showInspector.toggle() } label: { Label("インスペクタ", systemImage: "sidebar.right") }
+        }
+    }
+}
+
+/// 出力先の選択肢（ツールバーとメニューで共用）。
+struct OutputMenuItems: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ForEach(model.screens) { s in
+            Button("\(s.name)（\(Int(s.size.width))×\(Int(s.size.height))）に全画面出力") {
+                model.showOutput(on: s.id)
+            }
+        }
+        Button("ウィンドウで出力") { model.showOutput(on: nil) }
+        Divider()
+        Button("出力を閉じる") { model.closeOutput() }
+            .disabled(model.outputStatus == nil)
+    }
+}
+
+private struct HintBar: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Text(hint)
+            Spacer()
+            Text("キャンバス \(model.project.canvasWidth)×\(model.project.canvasHeight)")
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+    }
+
+    private var hint: String {
+        switch model.selection {
+        case .surface:
+            model.editMode == .corners
+                ? "四隅をドラッグで台形補正 ・ 中をドラッグで移動 ・ Shift で微調整 ・ 矢印キーで 1px（Shift 10px / Option 0.1px）・ Tab で次の点"
+                : "メッシュの点をドラッグで変形 ・ 点の数はインスペクタで変更 ・ 矢印キーで 1px ・ Tab で次の点"
+        case .mask:
+            "点をドラッグ ・ 辺をダブルクリックで点を追加 ・ 点を選んで Delete で削除"
+        case nil:
+            "面をクリックで選択 ・ ⌘T で面を追加 ・ 動画や画像はウィンドウへドロップしても読み込めます"
+        }
+    }
+}
