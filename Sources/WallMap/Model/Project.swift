@@ -389,8 +389,35 @@ struct MaskShape: Identifiable, Codable, Equatable {
     var visible = true
     var inverted = false
     var points: [P2]
+    /// true: すべての投影レイヤーの上に黒で重ねる。false: surfaceIDs の投影レイヤーだけを切り抜く
+    var allSurfaces = true
+    /// allSurfaces が false のときに切り抜く投影レイヤー
+    var surfaceIDs: [UUID] = []
 
     static let placeholder = MaskShape(name: "", points: [])
+
+    /// この投影レイヤーだけを切り抜くマスクか
+    func cuts(_ surfaceID: UUID) -> Bool {
+        !allSurfaces && surfaceIDs.contains(surfaceID)
+    }
+}
+
+extension MaskShape {
+    enum CodingKeys: String, CodingKey {
+        case id, name, visible, inverted, points, allSurfaces, surfaceIDs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.value(.id, default: UUID())
+        name = try c.value(.name, default: "マスク")
+        visible = try c.value(.visible, default: true)
+        inverted = try c.value(.inverted, default: false)
+        points = try c.value(.points, default: [])
+        // 前の版のマスクは、すべての投影レイヤーに効く
+        allSurfaces = try c.value(.allSurfaces, default: true)
+        surfaceIDs = try c.value(.surfaceIDs, default: [])
+    }
 }
 
 struct MediaItem: Identifiable, Codable, Equatable {

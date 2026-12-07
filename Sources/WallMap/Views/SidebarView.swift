@@ -21,7 +21,7 @@ struct SidebarView: View {
 
             Section("マスク") {
                 ForEach(model.project.masks) { m in
-                    ItemRow(name: m.name + (m.inverted ? "（反転）" : ""), icon: "rectangle.dashed",
+                    ItemRow(name: m.name + (m.inverted ? "（反転）" : "") + targetLabel(m), icon: "rectangle.dashed",
                             visible: m.visible) {
                         model.toggleVisible(.mask(m.id))
                     }
@@ -90,6 +90,17 @@ struct SidebarView: View {
                 }
             }
             return true
+        }
+    }
+
+    /// 選んだ投影レイヤーだけに効くマスクなら、その名前（2つ以上なら数）を添える。
+    private func targetLabel(_ m: MaskShape) -> String {
+        guard !m.allSurfaces else { return "" }
+        let names = model.project.surfaces.filter { m.surfaceIDs.contains($0.id) }.map(\.name)
+        switch names.count {
+        case 0: return " → なし"
+        case 1: return " → \(names[0])"
+        default: return " → \(names.count)つ"
         }
     }
 

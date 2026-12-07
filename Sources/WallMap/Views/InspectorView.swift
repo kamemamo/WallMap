@@ -384,14 +384,53 @@ private struct MaskInspector: View {
     var body: some View {
         let m = model.maskBinding(id)
         Form {
+            let mask = m.wrappedValue
             Section("マスク") {
                 TextField("名前", text: m.name)
                 Toggle("表示", isOn: m.visible)
-                Toggle("反転（外側を黒にする）", isOn: m.inverted)
-                LabeledContent("点の数", value: "\(m.wrappedValue.points.count)")
+                Toggle(mask.allSurfaces ? "反転（外側を黒にする）" : "反転（外側を切り抜く）", isOn: m.inverted)
+                LabeledContent("点の数", value: "\(mask.points.count)")
+            }
+            Section {
+                Picker("効く範囲", selection: Binding(
+                    get: { mask.allSurfaces },
+                    set: { model.setMaskAppliesToAll(id, $0) }
+                )) {
+                    Text("すべての投影レイヤー").tag(true)
+                    Text("選んだ投影レイヤーだけ").tag(false)
+                }
+                .pickerStyle(.radioGroup)
+                if !mask.allSurfaces {
+                    // 上ほど手前
+                    ForEach(model.project.surfaces.reversed()) { surface in
+                        Toggle(isOn: Binding(
+                            get: { mask.surfaceIDs.contains(surface.id) },
+                            set: { model.setMask(id, cuts: surface.id, $0) }
+                        )) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color(.sRGB, red: surface.color.r, green: surface.color.g, blue: surface.color.b))
+                                    .frame(width: 8, height: 8)
+                                Text(surface.name)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                    }
+                    if mask.surfaceIDs.isEmpty {
+                        Text("どの投影レイヤーも選んでいないので、このマスクは何も隠しません")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                }
+            } header: {
+                Text("効く範囲")
+            } footer: {
+                Text(mask.allSurfaces
+                     ? "すべての投影レイヤーの上に黒で重なります（会場の壁の外など、何も映したくない所に）"
+                     : "選んだ投影レイヤーの映像だけを切り抜きます。下にあるほかの投影レイヤーはそのまま見えます")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("操作") {
-                Text("点をドラッグして形を合わせます。辺をダブルクリックで点を追加、点を選んで Delete キーで削除できます。マスクは全ての投影レイヤーの上に黒で重なります。")
+                Text("点をドラッグして形を合わせます。辺をダブルクリックで点を追加、点を選んで Delete キーで削除できます。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

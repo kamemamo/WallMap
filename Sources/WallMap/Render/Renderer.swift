@@ -33,6 +33,13 @@ final class Renderer {
     private let dsInside: MTLDepthStencilState
     private let dsOutside: MTLDepthStencilState
     private let dsReset: MTLDepthStencilState
+    // 投影レイヤーごとのマスク（ステンシルの 0 ビット目で内外を求め、7 ビット目に「隠す所」をためる）
+    private let dsParity: MTLDepthStencilState
+    private let dsMarkHidden: MTLDepthStencilState
+    private let dsClearParity: MTLDepthStencilState
+    private let dsVisible: MTLDepthStencilState
+    /// いま描いている投影レイヤーに使うステンシルの状態（切り抜くマスクが無ければ dsOff）
+    private var surfaceDS: MTLDepthStencilState
     private let dummyTexture: MTLTexture
     private let startTime = CACurrentMediaTime()
 
@@ -110,7 +117,8 @@ final class Renderer {
             throw RendererError.setupFailed(error.localizedDescription)
         }
 
-        func depthStencil(_ compare: MTLCompareFunction?, _ pass: MTLStencilOperation = .keep) -> MTLDepthStencilState {
+        func depthStencil(_ compare: MTLCompareFunction?, _ pass: MTLStencilOperation = .keep,
+                          read: UInt32 = 0xFF, write: UInt32 = 0xFF) -> MTLDepthStencilState {
             let d = MTLDepthStencilDescriptor()
             d.depthCompareFunction = .always
             d.isDepthWriteEnabled = false
@@ -120,6 +128,8 @@ final class Renderer {
                 s.stencilFailureOperation = .keep
                 s.depthFailureOperation = .keep
                 s.depthStencilPassOperation = pass
+                s.readMask = read
+                s.writeMask = write
                 d.frontFaceStencil = s
                 d.backFaceStencil = s
             }
@@ -130,6 +140,13 @@ final class Renderer {
         dsInside = depthStencil(.notEqual)          // 参照値 0 と異なる = 内側
         dsOutside = depthStencil(.equal)            // 参照値 0 と同じ = 外側
         dsReset = depthStencil(.always, .zero)
+        dsParity = depthStencil(.always, .invert, write: 0x01)
+        // 参照値の 0 ビット目と同じ所（内側 / 外側）に、7 ビット目を立てる
+        dsMarkHidden = depthStencil(.equal, .replace, read: 0x01, write: 0x80)
+        dsClearParity = depthStencil(.always, .zero, write: 0x01)
+        // 7 ビット目が立っていない所だけ描く
+        dsVisible = depthStencil(.equal, read: 0x80)
+        surfaceDS = dsOff
 
         let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
         td.usage = .shaderRead
@@ -207,6 +224,19 @@ final class Renderer {
             let mesh = cachedMesh(for: surface)
             meshes[surface.id] = mesh
             guard surface.visible, let geometry = buffers(for: mesh) else { continue }
+            // この投影レイヤーだけを切り抜くマスク
+            let cutters = project.masks.filter { $0.visible && $0.points.count >= 3 && $0.cuts(surface.id) }
+            if cutters.isEmpty {
+                surfaceDS = dsOff
+            } else {
+                markHidden(by: cutters, enc: enc)
+                surfaceDS = dsVisible
+                enc.setStencilReferenceValue(0)
+            }
+            defer {
+                if !cutters.isEmpty { clearStencil(enc: enc) }
+                surfaceDS = dsOff
+            }
             let passes = passesBySurface[surface.id] ?? []
             if model.showTestPattern {
                 drawPattern(surface, geometry: geometry, kind: 0, enc: enc, time: time)
@@ -223,8 +253,8 @@ final class Renderer {
             drawFeather(surface, geometry: geometry, enc: enc)
         }
 
-        // マスク
-        for mask in project.masks where mask.visible && mask.points.count >= 3 {
+        // すべての投影レイヤーに効くマスク（黒で重ねる）
+        for mask in project.masks where mask.visible && mask.points.count >= 3 && mask.allSurfaces {
             drawMask(mask, enc: enc)
         }
 
@@ -299,7 +329,7 @@ final class Renderer {
         var u = SurfaceUniforms(color: s.color.simd, params: SIMD4(1, kind, time, 0),
                                 crop: SIMD4(0, 0, 1, 1), fit: SIMD4(1, 1, 0, 0))
         enc.setRenderPipelineState(surfacePipeline)
-        enc.setDepthStencilState(dsOff)
+        enc.setDepthStencilState(surfaceDS)
         enc.setFragmentBytes(&u, length: MemoryLayout<SurfaceUniforms>.stride, index: 0)
         enc.setFragmentTexture(dummyTexture, index: 0)
         drawGeometry(geometry, enc: enc)
@@ -331,7 +361,7 @@ final class Renderer {
             fit: fit
         )
         enc.setRenderPipelineState(surfacePipeline)
-        enc.setDepthStencilState(dsOff)
+        enc.setDepthStencilState(surfaceDS)
         enc.setFragmentBytes(&u, length: MemoryLayout<SurfaceUniforms>.stride, index: 0)
         enc.setFragmentTexture(tex ?? dummyTexture, index: 0)
         drawGeometry(geometry, enc: enc)
@@ -360,9 +390,42 @@ final class Renderer {
         guard f.left > 0 || f.right > 0 || f.top > 0 || f.bottom > 0 else { return }
         var u = FeatherUniforms(feather: f.simd, params: SIMD4(Float(f.gamma), 0, 0, 0))
         enc.setRenderPipelineState(featherPipeline)
-        enc.setDepthStencilState(dsOff)
+        enc.setDepthStencilState(surfaceDS)
         enc.setFragmentBytes(&u, length: MemoryLayout<FeatherUniforms>.stride, index: 0)
         drawGeometry(geometry, enc: enc)
+    }
+
+    private static func fan(_ mask: MaskShape) -> [Float] {
+        var fan = OverlayBuilder(pixelSize: CGSize(width: 1, height: 1))
+        let p0 = mask.points[0]
+        for i in 1..<(mask.points.count - 1) {
+            fan.tri(p0, mask.points[i], mask.points[i + 1], SIMD4(0, 0, 0, 1))
+        }
+        return fan.vertices
+    }
+
+    private static let fullQuad: [Float] = {
+        var full = OverlayBuilder(pixelSize: CGSize(width: 1, height: 1))
+        full.quad(P2(-1, -1), P2(2, -1), P2(2, 2), P2(-1, 2), SIMD4(0, 0, 0, 1))
+        return full.vertices
+    }()
+
+    /// 投影レイヤーを切り抜くマスクの「隠す所」をステンシルの 7 ビット目にためる。
+    /// 普通のマスクは内側、反転したマスクは外側を隠す。
+    private func markHidden(by masks: [MaskShape], enc: MTLRenderCommandEncoder) {
+        for mask in masks {
+            enc.setStencilReferenceValue(0)
+            drawOverlay(Self.fan(mask), enc: enc, pipeline: stencilPipeline, depthStencil: dsParity)
+            // 0 ビット目が 1 = 内側。反転なら 0（外側）の所に印を付ける
+            enc.setStencilReferenceValue(mask.inverted ? 0x80 : 0x81)
+            drawOverlay(Self.fullQuad, enc: enc, pipeline: stencilPipeline, depthStencil: dsMarkHidden)
+            drawOverlay(Self.fullQuad, enc: enc, pipeline: stencilPipeline, depthStencil: dsClearParity)
+        }
+    }
+
+    private func clearStencil(enc: MTLRenderCommandEncoder) {
+        enc.setStencilReferenceValue(0)
+        drawOverlay(Self.fullQuad, enc: enc, pipeline: stencilPipeline, depthStencil: dsReset)
     }
 
     /// ステンシルで多角形（凹形も可）を塗る。

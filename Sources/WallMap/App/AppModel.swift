@@ -217,6 +217,24 @@ final class AppModel {
         )
     }
 
+    /// マスクを、すべての投影レイヤーに効かせるか、選んだ投影レイヤーだけを切り抜くかを切り替える。
+    func setMaskAppliesToAll(_ id: UUID, _ all: Bool) {
+        guard let i = maskIndex(id), project.masks[i].allSurfaces != all else { return }
+        pushUndo()
+        project.masks[i].allSurfaces = all
+        // 個別にしたとき、まだ何も選んでいなければ一番手前の投影レイヤーを入れておく
+        if !all && project.masks[i].surfaceIDs.isEmpty, let front = project.surfaces.last?.id {
+            project.masks[i].surfaceIDs = [front]
+        }
+    }
+
+    /// マスクが切り抜く投影レイヤーに入れる・外す。
+    func setMask(_ id: UUID, cuts surfaceID: UUID, _ on: Bool) {
+        guard let i = maskIndex(id), project.masks[i].surfaceIDs.contains(surfaceID) != on else { return }
+        pushUndo()
+        if on { project.masks[i].surfaceIDs.append(surfaceID) } else { project.masks[i].surfaceIDs.removeAll { $0 == surfaceID } }
+    }
+
     func maskBinding(_ id: UUID) -> Binding<MaskShape> {
         Binding(
             get: { [weak self] in
@@ -536,6 +554,7 @@ final class AppModel {
         case .surface(let id):
             project.surfaces.removeAll { $0.id == id }
             playback[id] = nil
+            for i in project.masks.indices { project.masks[i].surfaceIDs.removeAll { $0 == id } }
         case .mask(let id):
             project.masks.removeAll { $0.id == id }
         case .clip(let id, let column):
