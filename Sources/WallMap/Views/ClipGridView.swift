@@ -210,11 +210,16 @@ private struct ClipCell: View {
             model.selection = .clip(surfaceID, column)
             if clip != nil { model.trigger(surfaceID, column: column) }
         }
+        .modifier(ClipDragSource(
+            payload: clip == nil ? nil : ClipDragPayload(surfaceID: surfaceID, column: column).string,
+            title: clip.map { model.title(of: $0) } ?? ""
+        ))
         .onDrop(of: [.fileURL, .utf8PlainText], isTargeted: $dropTargeted) { providers in
             handleDrop(providers)
         }
         .contextMenu { menu(clip: clip) }
-        .help(clip == nil ? "空のマス: ＋を押してファイルや素材を選ぶか、左の素材をドラッグ" : "押すとこの素材に切り替える")
+        .help(clip == nil ? "空のマス: ＋を押してファイルや素材を選ぶか、左の素材をドラッグ"
+                          : "押すとこの素材に切り替える ・ ドラッグでほかのマスへ移す（Option を押しながらで複製）")
     }
 
     private func borderColor(active: Bool, selected: Bool) -> Color {
@@ -279,11 +284,18 @@ private struct ClipCell: View {
                     DispatchQueue.main.async { group.leave() }
                 }
             } else if provider.canLoadObject(ofClass: NSString.self) {
-                // サイドバーのメディア（ID の文字列）
+                // ほかのマス（"wallmap-clip:…"）か、サイドバーの素材（ID の文字列）
                 handled = true
+                let copy = NSEvent.modifierFlags.contains(.option)
                 _ = provider.loadObject(ofClass: NSString.self) { str, _ in
-                    guard let s = str as? String, let id = UUID(uuidString: s) else { return }
-                    Task { @MainActor in model.putMedia(id, surfaceID: surfaceID, column: column) }
+                    guard let s = str as? String else { return }
+                    Task { @MainActor in
+                        if let from = ClipDragPayload(string: s) {
+                            model.moveClip(from: (from.surfaceID, from.column), to: (surfaceID, column), copy: copy)
+                        } else if let id = UUID(uuidString: s) {
+                            model.putMedia(id, surfaceID: surfaceID, column: column)
+                        }
+                    }
                 }
             }
         }
@@ -375,6 +387,48 @@ extension SourceKind {
         case .media: "film"
         case .camera: "web.camera"
         case .syphon: "point.3.connected.trianglepath.dotted"
+        }
+    }
+}
+
+/// マスをドラッグするときに運ぶ文字列（どの投影レイヤーの何列目か）。
+struct ClipDragPayload: Equatable {
+    static let prefix = "wallmap-clip:"
+    let surfaceID: UUID
+    let column: Int
+
+    init(surfaceID: UUID, column: Int) {
+        self.surfaceID = surfaceID
+        self.column = column
+    }
+
+    init?(string: String) {
+        guard string.hasPrefix(Self.prefix) else { return nil }
+        let parts = string.dropFirst(Self.prefix.count).split(separator: ":")
+        guard parts.count == 2, let id = UUID(uuidString: String(parts[0])), let c = Int(parts[1]), c >= 0 else { return nil }
+        surfaceID = id
+        column = c
+    }
+
+    var string: String { "\(Self.prefix)\(surfaceID.uuidString):\(column)" }
+}
+
+/// 中身のあるマスだけをドラッグできるようにする。
+private struct ClipDragSource: ViewModifier {
+    let payload: String?
+    let title: String
+
+    func body(content: Content) -> some View {
+        if let payload {
+            content.draggable(payload) {
+                Label(title, systemImage: "rectangle.on.rectangle")
+                    .font(.caption)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+            }
+        } else {
+            content
         }
     }
 }

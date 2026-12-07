@@ -104,6 +104,33 @@ extension AppModel {
         if clip == nil, playback[surfaceID]?.column == column { trigger(surfaceID, column: nil) }
     }
 
+    /// マスの中身を別のマスへ移す（copy なら複製）。移す先に中身があれば入れ替える。
+    func moveClip(from src: (surfaceID: UUID, column: Int), to dst: (surfaceID: UUID, column: Int), copy: Bool) {
+        guard src.surfaceID != dst.surfaceID || src.column != dst.column,
+              let si = surfaceIndex(src.surfaceID), let di = surfaceIndex(dst.surfaceID),
+              var moving = project.surfaces[si].clip(at: src.column) else { return }
+        pushUndo()
+        let existing = project.surfaces[di].clip(at: dst.column)
+        if copy { moving.id = UUID() }
+        project.surfaces[di].setClip(moving, at: dst.column)
+        if !copy { project.surfaces[si].setClip(existing, at: src.column) }
+        ensureColumns(dst.column + 1)
+
+        // 映っているマスを動かしたら、映っているものが変わらないように追いかける
+        if !copy {
+            let srcActive = playback[src.surfaceID]?.column == src.column
+            let dstActive = playback[dst.surfaceID]?.column == dst.column
+            if src.surfaceID == dst.surfaceID {
+                if srcActive { playback[src.surfaceID]?.column = dst.column }
+                else if dstActive { playback[src.surfaceID]?.column = src.column }
+            } else if srcActive {
+                // 別の投影レイヤーへ移したら、元の投影レイヤーは消す
+                trigger(src.surfaceID, column: nil)
+            }
+        }
+        selection = .clip(dst.surfaceID, dst.column)
+    }
+
     /// 登録済みの素材をマスに入れて出す。
     func liveSources(_ kind: SourceKind) -> [LiveSource] {
         kind == .camera ? cameras : syphonServers
