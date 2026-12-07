@@ -27,6 +27,8 @@ scripts/build-app.sh        # build/WallMap.app ができる
 open build/WallMap.app
 ```
 
+アイコン（`Resources/AppIcon.icns`）は `scripts/make-icon.sh` で描き直せます。
+
 開発中は `swift run`、テストは `swift test`。Xcode で `Package.swift` を開いても動きます。
 
 ## 操作
