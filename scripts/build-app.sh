@@ -33,12 +33,26 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSCameraUsageDescription</key><string>Webカメラの映像を投影レイヤーに映すために使います。</string>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>local.wallmap.project</string>
+            <key>UTTypeDescription</key><string>WallMap プロジェクト</string>
+            <key>UTTypeConformsTo</key><array><string>public.json</string></array>
+            <key>UTTypeIconFile</key><string>AppIcon</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key><array><string>wallmap</string></array>
+            </dict>
+        </dict>
+    </array>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
             <key>CFBundleTypeName</key><string>WallMap プロジェクト</string>
             <key>CFBundleTypeRole</key><string>Editor</string>
-            <key>CFBundleTypeExtensions</key><array><string>wallmap</string></array>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSItemContentTypes</key><array><string>local.wallmap.project</string></array>
         </dict>
     </array>
 </dict>

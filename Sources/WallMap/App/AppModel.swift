@@ -49,7 +49,10 @@ extension NSScreen {
 }
 
 extension UTType {
-    static let wallMapProject = UTType(filenameExtension: "wallmap", conformingTo: .json) ?? .json
+    /// プロジェクトファイル（.wallmap）。アプリの Info.plist で書き出している種類
+    static let wallMapProject = UTType(exportedAs: "local.wallmap.project", conformingTo: .json)
+    /// Info.plist の無い起動（swift run）や、古い版の登録が残っているときに拡張子だけで見分ける種類
+    static let wallMapByExtension = UTType(filenameExtension: "wallmap")
 }
 
 enum InspectorPage: Hashable {
@@ -680,7 +683,7 @@ final class AppModel {
 
     func openProject() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.wallMapProject, .json]
+        panel.allowedContentTypes = [.wallMapProject, UTType.wallMapByExtension, .json].compactMap { $0 }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         open(url)
     }
