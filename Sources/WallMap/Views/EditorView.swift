@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct EditorView: View {
@@ -26,6 +27,7 @@ struct EditorView: View {
             .toolbar { EditorToolbar() }
         }
         .navigationTitle(model.projectURL?.deletingPathExtension().lastPathComponent ?? "WallMap")
+        .background(DeleteKeyCatcher { model.clearSelectedClip() })
         .task {
             // 素材を選ぶウインドウを先に用意しておく（画面が出てから少し待って、起動を遅らせない）
             try? await Task.sleep(for: .seconds(1))
@@ -182,6 +184,49 @@ private struct HintBar: View {
             "マスを押すと切り替え ・ 収め方や切り抜きはインスペクタで ・ 空のマスには左の素材をドラッグ"
         case nil:
             "投影レイヤーをクリックで選択 ・ ⌘T で投影レイヤーを追加 ・ 動画や画像はウィンドウへドロップすると素材に入ります"
+        }
+    }
+}
+
+/// 編集ウインドウで Delete キーを押したとき、マスを選んでいればそのマスを空にする。
+/// 文字の入力中（名前や数値の欄）は普通に文字を消す。
+private struct DeleteKeyCatcher: NSViewRepresentable {
+    let action: () -> Bool
+
+    func makeNSView(context: Context) -> CatcherView {
+        let view = CatcherView()
+        view.action = action
+        return view
+    }
+
+    func updateNSView(_ view: CatcherView, context: Context) {
+        view.action = action
+    }
+
+    final class CatcherView: NSView {
+        var action: (() -> Bool)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window,
+                      event.keyCode == 51 || event.keyCode == 117,
+                      event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                      !(window.firstResponder is NSText),   // 文字の入力中
+                      self.action?() == true
+                else { return event }
+                return nil
+            }
+        }
+
+        override func removeFromSuperview() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            super.removeFromSuperview()
         }
     }
 }

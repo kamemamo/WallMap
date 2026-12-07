@@ -80,6 +80,8 @@ struct SidebarView: View {
                 Text("素材（マスへドラッグ）")
             }
         }
+        // 一覧で投影レイヤーかマスクを選んで Delete で消す
+        .onDeleteCommand { model.deleteSelectedLayer() }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in

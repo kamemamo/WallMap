@@ -212,7 +212,7 @@ final class MappingView: MTKView, MTKViewDelegate {
         case 125: model.nudge(dx: 0, dy: step)
         case 126: model.nudge(dx: 0, dy: -step)
         case 48: model.cycleHandle(backward: f.contains(.shift))
-        case 51, 117: model.deleteSelectedMaskPoint()
+        case 51, 117: if !model.clearSelectedClip() { model.deleteSelectedMaskPoint() }
         case 53:
             if model.selectedPoint != nil { model.selectedPoint = nil } else { model.selection = nil }
         default: super.keyDown(with: event)

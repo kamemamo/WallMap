@@ -104,6 +104,14 @@ extension AppModel {
         if clip == nil, playback[surfaceID]?.column == column { trigger(surfaceID, column: nil) }
     }
 
+    /// 選んでいるマスを空にする（映っていればフェードアウト）。空にしたら true。
+    @discardableResult
+    func clearSelectedClip() -> Bool {
+        guard case .clip(let id, let column) = selection, surface(id)?.clip(at: column) != nil else { return false }
+        setClip(nil, surfaceID: id, column: column)
+        return true
+    }
+
     /// マスの中身を別のマスへ移す（copy なら複製）。移す先に中身があれば入れ替える。
     func moveClip(from src: (surfaceID: UUID, column: Int), to dst: (surfaceID: UUID, column: Int), copy: Bool) {
         guard src.surfaceID != dst.surfaceID || src.column != dst.column,

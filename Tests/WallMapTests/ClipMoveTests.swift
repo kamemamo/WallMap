@@ -69,3 +69,41 @@ import Testing
     #expect(ClipDragPayload(string: UUID().uuidString) == nil)
     #expect(ClipDragPayload(string: "wallmap-clip:nope:1") == nil)
 }
+
+/// 選んでいるマスを Delete で空にする（取り消しで戻る）。マス以外を選んでいるときは何もしない。
+@MainActor @Test func clearSelectedClipEmptiesCell() {
+    let (model, a, _) = makeModel()
+    model.selection = .clip(a, 1)
+    #expect(model.clearSelectedClip())
+    #expect(model.surface(a)?.clip(at: 1) == nil)
+    model.undo()
+    #expect(model.surface(a)?.clip(at: 1)?.source == .solidColor)
+
+    model.selection = .clip(a, 3)            // 空のマス
+    #expect(!model.clearSelectedClip())
+    model.selection = .surface(a)            // 投影レイヤーは消さない
+    #expect(!model.clearSelectedClip())
+    #expect(model.surface(a) != nil)
+}
+
+/// 左の一覧で選んだ投影レイヤー・マスクを Delete で消す（取り消しで戻る）。マスを選んでいるときは消さない。
+@MainActor @Test func deleteSelectedLayerRemovesSurfaceOrMask() {
+    let (model, a, b) = makeModel()
+    model.addMask()
+    let mask = model.project.masks.last!.id
+
+    model.selection = .surface(b)
+    #expect(model.deleteSelectedLayer())
+    #expect(model.surface(b) == nil)
+    #expect(model.selection == nil)
+    model.undo()
+    #expect(model.surface(b) != nil)
+
+    model.selection = .mask(mask)
+    #expect(model.deleteSelectedLayer())
+    #expect(!model.project.masks.contains { $0.id == mask })
+
+    model.selection = .clip(a, 0)            // マスは別の扱い（空にする）なので、ここでは消さない
+    #expect(!model.deleteSelectedLayer())
+    #expect(model.surface(a) != nil)
+}

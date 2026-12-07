@@ -518,6 +518,17 @@ final class AppModel {
         delete(sel)
     }
 
+    /// 左の一覧で選んでいる投影レイヤーかマスクを消す（⌘Z で戻せる）。消したら true。
+    @discardableResult
+    func deleteSelectedLayer() -> Bool {
+        switch selection {
+        case .surface(let id) where surfaceIndex(id) != nil: delete(.surface(id))
+        case .mask(let id) where maskIndex(id) != nil: delete(.mask(id))
+        default: return false
+        }
+        return true
+    }
+
     func delete(_ sel: Selection) {
         pushUndo()
         if selection == sel { selection = nil }
