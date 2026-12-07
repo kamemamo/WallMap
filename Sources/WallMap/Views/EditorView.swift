@@ -85,6 +85,9 @@ private struct EditorToolbar: ToolbarContent {
 
             Menu {
                 OutputMenuItems()
+                Divider()
+                Button("出力を閉じる") { model.closeOutput() }
+                    .disabled(model.outputStatus == nil)
             } label: {
                 Label(model.outputStatus.map { "出力: \($0)" } ?? "出力", systemImage: "videoprojector")
             }
@@ -105,15 +108,34 @@ struct OutputMenuItems: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let layout = model.project.projectors
+        if layout.isSplit {
+            Button("外部ディスプレイへ左から順に全画面出力") { model.showOutputsOnExternalScreens() }
+            Divider()
+            ForEach(0..<layout.count, id: \.self) { i in
+                Menu("プロジェクター \(i + 1)") {
+                    ScreenChoices(projector: i)
+                    Divider()
+                    Button("この出力を閉じる") { model.closeOutput(projector: i) }
+                }
+            }
+        } else {
+            ScreenChoices(projector: 0)
+        }
+    }
+}
+
+private struct ScreenChoices: View {
+    @Environment(AppModel.self) private var model
+    let projector: Int
+
+    var body: some View {
         ForEach(model.screens) { s in
             Button("\(s.name)（\(Int(s.size.width))×\(Int(s.size.height))）に全画面出力") {
-                model.showOutput(on: s.id)
+                model.showOutput(on: s.id, projector: projector)
             }
         }
-        Button("ウィンドウで出力") { model.showOutput(on: nil) }
-        Divider()
-        Button("出力を閉じる") { model.closeOutput() }
-            .disabled(model.outputStatus == nil)
+        Button("ウィンドウで出力") { model.showOutput(on: nil, projector: projector) }
     }
 }
 

@@ -702,12 +702,48 @@ final class AppModel {
         }
     }
 
-    func showOutput(on screenID: CGDirectDisplayID?) {
-        output.show(screenID: screenID)
+    func showOutput(on screenID: CGDirectDisplayID?, projector: Int = 0) {
+        output.show(screenID: screenID, projector: projector)
+    }
+
+    /// 外部ディスプレイを左から順にプロジェクター 1, 2, … として全画面出力する。
+    func showOutputsOnExternalScreens() {
+        output.showOnExternalScreens()
     }
 
     func closeOutput() {
         output.close()
+    }
+
+    func closeOutput(projector: Int) {
+        output.close(projector: projector)
+    }
+
+    /// プロジェクターの並べ方を決め、キャンバスの大きさをそれに合わせる。
+    /// 投影レイヤーとマスクは、キャンバス上のピクセル位置を保つ（横に引き伸ばされないように）。
+    func applyProjectors(count: Int, projectorWidth: Int, projectorHeight: Int, overlap: Int) {
+        let n = min(max(count, 1), ProjectorLayout.maxCount)
+        let ov = n > 1 ? min(max(overlap, 0), projectorWidth / 2) : 0
+        let w = ProjectorLayout.canvasWidth(projectorWidth: projectorWidth, count: n, overlap: ov)
+        let h = max(projectorHeight, 1)
+        guard projectorWidth > 0 else { return }
+        pushUndo()
+        let sx = Double(project.canvasWidth) / Double(w)
+        let sy = Double(project.canvasHeight) / Double(h)
+        if sx != 1 || sy != 1 {
+            let k = P2(sx, sy)
+            for i in project.surfaces.indices {
+                project.surfaces[i].corners = project.surfaces[i].corners.map { $0 * k }
+            }
+            for i in project.masks.indices {
+                project.masks[i].points = project.masks[i].points.map { $0 * k }
+            }
+        }
+        project.projectors.count = n
+        project.projectors.overlap = ov
+        project.canvasWidth = w
+        project.canvasHeight = h
+        output.closeProjectors(from: n)
     }
 
     func setCanvasSize(width: Int, height: Int) {

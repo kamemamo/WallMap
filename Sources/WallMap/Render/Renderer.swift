@@ -140,8 +140,10 @@ final class Renderer {
 
     /// - Parameters:
     ///   - rect: 描画先の中でのキャンバスの位置（ピクセル）。編集画面ではキャンバスの外も見えるよう小さくなる。
+    ///   - blend: プロジェクターどうしの重なりで明るさを落とす幅と、そのプロジェクターが映す範囲（キャンバス座標）。
     ///   - pointScale: 1ポイントあたりのピクセル数。
-    func draw(in view: MTKView, model: AppModel, isOutput: Bool, canvas rect: CGRect, pointScale: CGFloat) {
+    func draw(in view: MTKView, model: AppModel, isOutput: Bool, canvas rect: CGRect,
+              blend: (Feather, CGRect)? = nil, pointScale: CGFloat) {
         guard let rpd = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
               let cb = queue.makeCommandBuffer() else { return }
@@ -220,6 +222,11 @@ final class Renderer {
         // マスク
         for mask in project.masks where mask.visible && mask.points.count >= 3 {
             drawMask(mask, enc: enc)
+        }
+
+        // プロジェクターどうしの重なり（のりしろ）をなだらかに暗くする
+        if let (feather, slice) = blend {
+            drawProjectorBlend(feather, slice: slice, enc: enc)
         }
 
         // ガイド（キャンバスの外にはみ出た点も見えるように描く）
@@ -320,6 +327,24 @@ final class Renderer {
         drawGeometry(geometry, enc: enc)
     }
 
+    /// プロジェクターが映す範囲全体に、のりしろの明るさの落とし方を掛ける。
+    private func drawProjectorBlend(_ f: Feather, slice r: CGRect, enc: MTLRenderCommandEncoder) {
+        // 位置 (x, y), uv, 範囲の中での位置 (0〜1) の順。三角形2つの帯
+        let x0 = Float(r.minX), x1 = Float(r.maxX), y0 = Float(r.minY), y1 = Float(r.maxY)
+        var v: [Float] = [
+            x0, y0, 0, 0, 0, 0,
+            x1, y0, 1, 0, 1, 0,
+            x0, y1, 0, 1, 0, 1,
+            x1, y1, 1, 1, 1, 1,
+        ]
+        var u = FeatherUniforms(feather: f.simd, params: SIMD4(Float(f.gamma), 0, 0, 0))
+        enc.setRenderPipelineState(featherPipeline)
+        enc.setDepthStencilState(dsOff)
+        enc.setVertexBytes(&v, length: v.count * MemoryLayout<Float>.stride, index: 0)
+        enc.setFragmentBytes(&u, length: MemoryLayout<FeatherUniforms>.stride, index: 0)
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+    }
+
     private func drawFeather(_ s: Surface, geometry: GeometryBuffers, enc: MTLRenderCommandEncoder) {
         let f = s.feather
         guard f.left > 0 || f.right > 0 || f.top > 0 || f.bottom > 0 else { return }
@@ -372,6 +397,20 @@ final class Renderer {
         if !isOutput {
             b.polyline([P2(0, 0), P2(1, 0), P2(1, 1), P2(0, 1)], closed: true, width: 1 * px,
                        color: SIMD4(1, 1, 1, 0.15))
+            // プロジェクターの受け持ち範囲と、重なり（のりしろ）
+            let layout = project.projectors
+            if layout.isSplit {
+                let slices = (0..<layout.count).map { layout.slice($0, canvasWidth: project.canvasWidth) }
+                for (i, r) in slices.enumerated() {
+                    if i > 0 {
+                        let ov = P2(Double(slices[i - 1].maxX), Double(r.minX))
+                        b.quad(P2(ov.y, 0), P2(ov.x, 0), P2(ov.x, 1), P2(ov.y, 1), SIMD4(1, 0.8, 0.2, 0.12))
+                    }
+                    let x0 = Double(r.minX), x1 = Double(r.maxX)
+                    b.polyline([P2(x0, 0), P2(x1, 0), P2(x1, 1), P2(x0, 1)], closed: true, width: 1 * px,
+                               color: SIMD4(1, 0.8, 0.2, 0.55))
+                }
+            }
         }
 
         for s in project.surfaces {

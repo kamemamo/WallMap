@@ -233,6 +233,84 @@ private struct ClipInspector: View {
     }
 }
 
+// MARK: - プロジェクター
+
+/// プロジェクターの台数・1台の解像度・のりしろ。
+private struct ProjectorSection: View {
+    @Environment(AppModel.self) private var model
+    @Binding var count: Int
+    @Binding var width: Int
+    @Binding var height: Int
+    @Binding var overlap: Int
+    let presets: [(String, Int, Int)]
+
+    var body: some View {
+        let layout = model.project.projectors
+        let canvasW = ProjectorLayout.canvasWidth(projectorWidth: width, count: count, overlap: count > 1 ? overlap : 0)
+        let changed = count != layout.count
+            || (count > 1 && (overlap != layout.overlap || canvasW != model.project.canvasWidth
+                              || height != model.project.canvasHeight))
+        Section {
+            Stepper("台数 \(count)（横に並べる）", value: $count, in: 1...ProjectorLayout.maxCount)
+            if count > 1 {
+                LabeledContent("1台の解像度") {
+                    HStack(spacing: 4) {
+                        TextField("幅", value: $width, format: .number.grouping(.never))
+                            .frame(width: 64)
+                        Text("×")
+                        TextField("高さ", value: $height, format: .number.grouping(.never))
+                            .frame(width: 64)
+                    }
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                }
+                Menu("よく使う解像度") {
+                    ForEach(presets, id: \.0) { p in
+                        Button(p.0) { width = p.1; height = p.2 }
+                    }
+                    if !model.screens.isEmpty {
+                        Divider()
+                        ForEach(model.screens) { s in
+                            Button("\(s.name) に合わせる") {
+                                width = Int(s.size.width); height = Int(s.size.height)
+                            }
+                        }
+                    }
+                }
+                LabeledContent("のりしろ（px）") {
+                    TextField("のりしろ", value: $overlap, format: .number.grouping(.never))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 80)
+                }
+                LabeledContent("キャンバス", value: "\(canvasW)×\(height)")
+            }
+            HStack {
+                Spacer()
+                Button("適用") {
+                    model.applyProjectors(count: count, projectorWidth: width, projectorHeight: height, overlap: overlap)
+                }
+                .disabled(!changed)
+            }
+            if layout.isSplit {
+                SliderRow("ガンマ", value: Binding(
+                    get: { model.project.projectors.gamma },
+                    set: { model.project.projectors.gamma = $0 }
+                ), in: 1...3)
+            }
+        } header: {
+            Text("プロジェクター")
+        } footer: {
+            Text(count > 1
+                 ? "キャンバスを左から \(count) 台に分けて映します。のりしろは隣のプロジェクターと重ねる幅で、その部分は両方の明るさをなだらかに落として足し合わせます（1台の幅の 10〜20% が目安）。重なりが明るすぎる・暗すぎるときはガンマで調整します。出力は「出力」メニューでプロジェクターごとに選びます"
+                 : "2台以上にすると、横長のキャンバスを分けて映し、つなぎ目にのりしろ（エッジブレンド）を作れます")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
 // MARK: - マスク
 
 private struct MaskInspector: View {
@@ -264,6 +342,11 @@ private struct ProjectInspector: View {
     @Environment(AppModel.self) private var model
     @State private var width = 1920
     @State private var height = 1080
+    // プロジェクターの並べ方（「適用」で反映）
+    @State private var pCount = 1
+    @State private var pWidth = 1920
+    @State private var pHeight = 1080
+    @State private var pOverlap = 0
 
     private let presets: [(String, Int, Int)] = [
         ("1920×1080（フル HD）", 1920, 1080),
@@ -276,6 +359,10 @@ private struct ProjectInspector: View {
 
     var body: some View {
         Form {
+            ProjectorSection(count: $pCount, width: $pWidth, height: $pHeight, overlap: $pOverlap,
+                             presets: presets)
+
+            if !model.project.projectors.isSplit {
             Section {
                 LabeledContent("幅") {
                     TextField("幅", value: $width, format: .number.grouping(.never))
@@ -310,6 +397,7 @@ private struct ProjectInspector: View {
             } footer: {
                 Text("プロジェクターの解像度に合わせてください。出力先と比率が違うと上下か左右に黒帯が出ます").font(.caption).foregroundStyle(.secondary)
             }
+            }
 
             Section("はじめかた") {
                 VStack(alignment: .leading, spacing: 6) {
@@ -327,9 +415,21 @@ private struct ProjectInspector: View {
         .onAppear {
             width = model.project.canvasWidth
             height = model.project.canvasHeight
+            loadProjectors()
         }
-        .onChange(of: model.project.canvasWidth) { _, v in width = v }
-        .onChange(of: model.project.canvasHeight) { _, v in height = v }
+        .onChange(of: model.project.canvasWidth) { _, v in width = v; loadProjectors() }
+        .onChange(of: model.project.canvasHeight) { _, v in height = v; loadProjectors() }
+        .onChange(of: model.project.projectors) { _, _ in loadProjectors() }
+    }
+
+    /// いまの設定を入力欄に読み込む。
+    private func loadProjectors() {
+        let layout = model.project.projectors
+        pCount = layout.count
+        pWidth = Int(layout.projectorWidth(canvasWidth: model.project.canvasWidth).rounded())
+        pHeight = model.project.canvasHeight
+        // 1台のときは、2台にしたときの目安として幅の 15% を入れておく
+        pOverlap = layout.isSplit ? layout.overlap : Int((Double(pWidth) * 0.15).rounded())
     }
 
     private func apply() {

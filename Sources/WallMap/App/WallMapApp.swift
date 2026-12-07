@@ -80,12 +80,8 @@ struct WallMapApp: App {
                     .keyboardShortcut("r")
             }
             CommandMenu("出力") {
-                ForEach(model.screens) { s in
-                    Button("\(s.name)（\(Int(s.size.width))×\(Int(s.size.height))）に全画面出力") {
-                        model.showOutput(on: s.id)
-                    }
-                }
-                Button("ウィンドウで出力") { model.showOutput(on: nil) }
+                OutputMenuItems()
+                    .environment(model)
                 Divider()
                 Button("出力を閉じる") { model.closeOutput() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])

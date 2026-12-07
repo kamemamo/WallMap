@@ -409,9 +409,11 @@ struct Project: Codable, Equatable {
     var media: [MediaItem] = []
     /// グリッドの列の数
     var columnCount = 4
+    /// プロジェクターの並べ方（2台以上でキャンバスを分けて映す）
+    var projectors = ProjectorLayout()
 
     enum CodingKeys: String, CodingKey {
-        case version, canvasWidth, canvasHeight, surfaces, masks, media, columnCount
+        case version, canvasWidth, canvasHeight, surfaces, masks, media, columnCount, projectors
     }
 
     private enum LegacyKeys: String, CodingKey {
@@ -454,6 +456,7 @@ extension Project {
         masks = try c.value(.masks, default: [])
         media = try c.value(.media, default: [])
         columnCount = max(1, try c.value(.columnCount, default: 4))
+        projectors = try c.value(.projectors, default: ProjectorLayout())
 
         if version < 2 {
             // 版 1 は面が素材を1つ持っていたので、その面の1列目に入れる

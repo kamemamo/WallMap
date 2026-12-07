@@ -12,6 +12,8 @@ final class MappingView: MTKView, MTKViewDelegate {
 
     private let model: AppModel
     let isOutput: Bool
+    /// 出力のとき、何台目のプロジェクターか（0 から）
+    let projector: Int
     private var drag: DragTarget? {
         didSet { if drag != oldValue { startDrag() } }
     }
@@ -22,9 +24,10 @@ final class MappingView: MTKView, MTKViewDelegate {
     private var dragTotal = P2.zero
     private var snapTargets = SnapTargets()
 
-    init(model: AppModel, isOutput: Bool) {
+    init(model: AppModel, isOutput: Bool, projector: Int = 0) {
         self.model = model
         self.isOutput = isOutput
+        self.projector = projector
         super.init(frame: .zero, device: model.renderer.device)
         colorPixelFormat = Renderer.colorFormat
         depthStencilPixelFormat = Renderer.depthStencilFormat
@@ -46,8 +49,13 @@ final class MappingView: MTKView, MTKViewDelegate {
     /// ドラッグ中は動かさない（つかんでいる点が逃げないように）。
     private var viewBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
 
+    /// 見せる範囲。出力ではそのプロジェクターが受け持つ部分、編集画面では viewBounds。
+    private var shownBounds: CGRect {
+        isOutput ? model.project.projectors.slice(projector, canvasWidth: model.project.canvasWidth) : viewBounds
+    }
+
     private var canvasRectInPoints: CGRect {
-        canvasRect(in: bounds.size, aspect: model.project.aspect, margin: margin, showing: viewBounds)
+        canvasRect(in: bounds.size, aspect: model.project.aspect, margin: margin, showing: shownBounds)
     }
 
     /// 見せる範囲を、すべての点が入る範囲へ少しずつ近づける。
@@ -70,9 +78,13 @@ final class MappingView: MTKView, MTKViewDelegate {
     func draw(in view: MTKView) {
         updateViewBounds()
         let scale = bounds.width > 0 ? drawableSize.width / bounds.width : 1
+        let shown = shownBounds
         let rect = canvasRect(in: drawableSize, aspect: model.project.aspect, margin: margin * scale,
-                              showing: viewBounds)
-        model.renderer.draw(in: self, model: model, isOutput: isOutput, canvas: rect, pointScale: scale)
+                              showing: shown)
+        // 出力では、隣のプロジェクターと重なる部分の明るさを落とす
+        let blend = isOutput ? model.project.projectors.blend(projector, canvasWidth: model.project.canvasWidth) : nil
+        model.renderer.draw(in: self, model: model, isOutput: isOutput, canvas: rect,
+                            blend: blend.map { ($0, shown) }, pointScale: scale)
     }
 
     // MARK: - 座標
