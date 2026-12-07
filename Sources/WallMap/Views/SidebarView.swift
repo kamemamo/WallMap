@@ -7,16 +7,16 @@ struct SidebarView: View {
         @Bindable var model = model
         List(selection: $model.selection) {
             Section {
-                ForEach(model.project.surfaces) { s in
+                ForEach(model.project.surfaces.reversed()) { s in
                     ItemRow(name: s.name, icon: "square.on.square", visible: s.visible) {
                         model.toggleVisible(.surface(s.id))
                     }
                     .tag(Selection.surface(s.id))
                     .contextMenu { itemMenu(.surface(s.id)) }
                 }
-                .onMove { model.moveSurfaces(from: $0, to: $1) }
+                .onMove { model.moveSurfacesFrontFirst(from: $0, to: $1) }
             } header: {
-                Text("面（下ほど手前）")
+                Text("投影レイヤー（上ほど手前）")
             }
 
             Section("マスク") {
@@ -31,19 +31,25 @@ struct SidebarView: View {
                 .onMove { model.moveMasks(from: $0, to: $1) }
             }
 
-            Section("メディア") {
+            Section {
                 if model.project.media.isEmpty {
-                    Text("動画・画像をドロップ")
+                    Text("動画・画像をここへドロップ、または ⌘I で読み込み")
                         .foregroundStyle(.tertiary)
                 }
                 ForEach(model.project.media) { m in
-                    HStack {
-                        Image(systemName: m.kind == .video ? "film" : "photo")
-                            .foregroundStyle(.secondary)
-                        Text(m.name)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
+                    HStack(spacing: 8) {
+                        MediaThumbnail(item: m)
+                            .frame(width: 44, height: 28)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text((m.name as NSString).deletingPathExtension)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(detail(m))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
                         if m.kind == .video {
                             Button { model.toggleMute(m.id) } label: {
                                 Image(systemName: m.muted ? "speaker.slash" : "speaker.wave.2")
@@ -52,11 +58,14 @@ struct SidebarView: View {
                             .help(m.muted ? "音を出す" : "消音")
                         }
                     }
+                    .draggable(m.id.uuidString)
+                    .help("グリッドのマスへドラッグして入れられます")
                     .contextMenu {
-                        if let name = model.selectedSurfaceName {
-                            Button("「\(name)」に映す") { model.assignMediaToSelectedSurface(m.id) }
+                        if case .clip(let surfaceID, let column) = model.selection {
+                            Button("選んでいるマスに入れる") { model.putMedia(m.id, surfaceID: surfaceID, column: column) }
                             Divider()
                         }
+                        Button("同じ比率の投影レイヤーを作る") { model.addSurfaceMatching(m.id) }
                         if m.kind == .video {
                             Button("頭から再生") { model.renderer.media.restart(m.id) }
                         }
@@ -67,8 +76,25 @@ struct SidebarView: View {
                         Button("削除", role: .destructive) { model.removeMedia(m.id) }
                     }
                 }
+            } header: {
+                Text("素材（マスへドラッグ）")
             }
         }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in model.addMedia(urls: [url]) }
+                }
+            }
+            return true
+        }
+    }
+
+    private func detail(_ m: MediaItem) -> String {
+        let kind = m.kind == .video ? "動画" : "画像"
+        guard let w = m.width, let h = m.height else { return kind }
+        return "\(kind) ・ \(Int(w))×\(Int(h))"
     }
 
     @ViewBuilder
@@ -101,6 +127,27 @@ private struct ItemRow: View {
             }
             .buttonStyle(.borderless)
             .help(visible ? "隠す" : "表示する")
+        }
+    }
+}
+
+/// 素材一覧の小さなサムネイル。
+private struct MediaThumbnail: View {
+    @Environment(AppModel.self) private var model
+    let item: MediaItem
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.6)
+            if let image = model.thumbnails.images[item.id] {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: item.kind == .video ? "film" : "photo")
+                    .foregroundStyle(.white.opacity(0.6))
+                    .task(id: item.id) { await model.thumbnails.load(item) }
+            }
         }
     }
 }

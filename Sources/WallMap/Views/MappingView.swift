@@ -94,9 +94,10 @@ final class MappingView: MTKView, MTKViewDelegate {
         if let sel = model.selection {
             let hs = model.handles(for: sel)
             let nearest = hs.indices.min { screenDistance(hs[$0], p) < screenDistance(hs[$1], p) }
-            if let i = nearest, screenDistance(hs[i], p) < Self.grabRadius {
+            if let i = nearest, screenDistance(hs[i], p) < Self.grabRadius,
+               let target = model.handleTarget(sel, i) {
                 model.selectedPoint = i
-                drag = model.handleTarget(sel, i)
+                drag = target
                 return
             }
         }

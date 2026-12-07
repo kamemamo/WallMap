@@ -12,6 +12,7 @@ final class MediaLibrary {
         var output: AVPlayerItemVideoOutput?
         var cvTexture: CVMetalTexture?
         var endObserver: NSObjectProtocol?
+        var isPlaying = false
 
         init(item: MediaItem) {
             self.item = item
@@ -32,7 +33,6 @@ final class MediaLibrary {
     private var textureCache: CVMetalTextureCache?
     private var entries: [UUID: Entry] = [:]
     private var lastItems: [MediaItem] = []
-    private var lastPlaying: Bool?
 
     init(device: MTLDevice) {
         self.device = device
@@ -41,7 +41,8 @@ final class MediaLibrary {
     }
 
     /// プロジェクトのメディア一覧に合わせて読み込み・破棄・再生状態を揃える。毎フレーム呼んでよい。
-    func sync(_ items: [MediaItem], playing: Bool) {
+    /// - Parameter active: いま映っている（フェード中も含む）メディア。これ以外の動画は止めておく。
+    func sync(_ items: [MediaItem], playing: Bool, active: Set<UUID>) {
         if items != lastItems {
             let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
             for (id, entry) in entries {
@@ -58,14 +59,21 @@ final class MediaLibrary {
                 entries[item.id]?.player?.isMuted = item.muted
             }
             lastItems = items
-            lastPlaying = nil
         }
-        if playing != lastPlaying {
-            for entry in entries.values {
-                if playing { entry.player?.play() } else { entry.player?.pause() }
+        for (id, entry) in entries {
+            guard let player = entry.player else { continue }
+            let shouldPlay = playing && active.contains(id)
+            if shouldPlay != entry.isPlaying {
+                if shouldPlay { player.play() } else { player.pause() }
+                entry.isPlaying = shouldPlay
             }
-            lastPlaying = playing
         }
+    }
+
+    /// テクスチャの幅 / 高さ（まだ無ければ nil）。
+    func textureAspect(for id: UUID?) -> Double? {
+        guard let id, let t = entries[id]?.texture, t.height > 0 else { return nil }
+        return Double(t.width) / Double(t.height)
     }
 
     /// 最新フレームのテクスチャ。まだ無ければ nil。

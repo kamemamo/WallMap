@@ -67,6 +67,46 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 素材を面に収める方法。
+enum FitMode: String, Codable, CaseIterable, Identifiable {
+    /// 比率を保って全体を収める（余白は透明）
+    case contain
+    /// 比率を保って面を埋める（はみ出しは切る）
+    case cover
+    /// 面いっぱいに引き伸ばす
+    case stretch
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .contain: "比率を保って収める"
+        case .cover: "比率を保って埋める"
+        case .stretch: "引き伸ばす"
+        }
+    }
+
+    /// 面の内側座標を素材の座標へ写すときの、中心からの拡大率。
+    /// - Parameters:
+    ///   - ma: 素材（切り抜き後）の幅 / 高さ
+    ///   - sa: 面の幅 / 高さ
+    func scale(mediaAspect ma: Double, surfaceAspect sa: Double) -> SIMD2<Double> {
+        guard ma > 0, sa > 0 else { return SIMD2(1, 1) }
+        switch self {
+        case .stretch: return SIMD2(1, 1)
+        case .contain: return ma > sa ? SIMD2(1, ma / sa) : SIMD2(sa / ma, 1)
+        case .cover: return ma > sa ? SIMD2(sa / ma, 1) : SIMD2(1, ma / sa)
+        }
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// キーが無ければ既定値を使う（古い保存ファイルを読むため）。
+    func value<T: Decodable>(_ key: Key, default fallback: @autoclosure () -> T) throws -> T {
+        try decodeIfPresent(T.self, forKey: key) ?? fallback()
+    }
+}
+
 /// 面の変形用メッシュ。制御点は四隅補正をかける前の単位正方形の中の座標で持つ。
 /// 2×2 のときは変形なし（四隅補正だけ）になる。
 struct MeshGrid: Codable, Equatable {
@@ -131,6 +171,7 @@ struct MeshGrid: Codable, Equatable {
     }
 }
 
+/// 投影レイヤー。壁や箱の一面など現実の場所に合わせた形と、グリッドの1行分の素材を持つ。
 struct Surface: Identifiable, Codable, Equatable {
     var id = UUID()
     var name: String
@@ -138,18 +179,86 @@ struct Surface: Identifiable, Codable, Equatable {
     /// 左上・右上・右下・左下の順。キャンバス座標。
     var corners: [P2]
     var mesh = MeshGrid.identity(cols: 2, rows: 2)
-    var source: SourceKind = .testPattern
-    var mediaID: UUID?
+    /// ガイドとテストパターンの色
     var color = RGBA.palette(0)
-    var crop = CropRect()
-    var opacity = 1.0
     var feather = Feather()
+    /// 最初に素材が入ったとき、その素材の縦横比に合わせる。
+    /// 四隅やメッシュを動かしたら（位置合わせを始めたら）オフになる。
+    var fitToFirstMaterial = true
+    /// 映す中身の縦横比（ピクセルの幅 / 高さ）。素材はこの比率の長方形として収めてから四隅へ変形する。
+    /// 四隅を動かしても変わらないので、台形補正で素材の見え方（黒みの量）が変わらない。
+    /// nil のときは今の四隅の形から測る（作った直後だけ。AppModel が早めに決める）。
+    var contentAspect: Double?
+    var opacity = 1.0
+    /// 素材を切り替えるときのフェード時間（秒）
+    var fade = 0.5
+    /// グリッドの列ごとの素材。空のマスは nil。
+    var clips: [Clip?] = []
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, visible, corners, mesh, color, feather, fitToFirstMaterial, contentAspect
+        case opacity, fade, clips
+    }
+
+    func clip(at column: Int) -> Clip? {
+        column >= 0 && column < clips.count ? clips[column] : nil
+    }
+
+    mutating func setClip(_ clip: Clip?, at column: Int) {
+        guard column >= 0 else { return }
+        while clips.count <= column { clips.append(nil) }
+        clips[column] = clip
+    }
+
+    /// 素材を収めるときの縦横比。
+    func contentAspect(canvasWidth: Int, canvasHeight: Int) -> Double {
+        contentAspect ?? pixelAspect(canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+    }
+
+    /// 比率がまだ決まっていなければ、今の形の比率で決める。
+    mutating func lockContentAspect(canvasWidth: Int, canvasHeight: Int) {
+        if contentAspect == nil {
+            contentAspect = pixelAspect(canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+        }
+    }
 
     var homography: Homography { Homography(unitSquareTo: corners) }
 
     /// 面の内側座標 (u, v) をキャンバス座標へ。
     func map(_ u: Double, _ v: Double) -> P2 {
         homography.apply(mesh.evaluate(u, v))
+    }
+
+    /// キャンバスのピクセルで測った、面のおおよその幅 / 高さ（向かい合う辺の長さの平均）。
+    func pixelAspect(canvasWidth: Int, canvasHeight: Int) -> Double {
+        let s = P2(Double(canvasWidth), Double(canvasHeight))
+        let c = corners.map { $0 * s }
+        let w = (simd_distance(c[0], c[1]) + simd_distance(c[3], c[2])) / 2
+        let h = (simd_distance(c[0], c[3]) + simd_distance(c[1], c[2])) / 2
+        return h > 1e-9 ? w / h : 1
+    }
+
+    /// 素材の縦横比（ピクセルの幅 / 高さ）に合わせた長方形にする。
+    /// 中心と横幅（上下の辺の長さの平均）を保ち、高さを変える。キャンバスより高くなるときは全体を縮める。
+    mutating func fitAspect(_ aspect: Double, canvasWidth: Int, canvasHeight: Int) {
+        guard aspect > 0, corners.count == 4 else { return }
+        let size = P2(Double(canvasWidth), Double(canvasHeight))
+        let px = corners.map { $0 * size }
+        let center = (px[0] + px[1] + px[2] + px[3]) / 4
+        var w = (simd_distance(px[0], px[1]) + simd_distance(px[3], px[2])) / 2
+        if w < 1 { w = size.x * 0.4 }
+        var h = w / aspect
+        if h > size.y {
+            h = size.y
+            w = h * aspect
+        }
+        let half = P2(w / 2, h / 2)
+        let rect = [
+            center - half, P2(center.x + half.x, center.y - half.y),
+            center + half, P2(center.x - half.x, center.y + half.y),
+        ]
+        corners = rect.map { $0 / size }
+        contentAspect = aspect
     }
 
     /// メッシュの四隅の制御点の番号（左上・右上・右下・左下）。
@@ -191,10 +300,63 @@ struct Surface: Identifiable, Codable, Equatable {
         let hPx = min(maxFraction * ch, maxFraction * cw / a)
         let wPx = hPx * a
         let w = wPx / cw, h = hPx / ch
-        return .rect(name: name, x: center.x - w / 2, y: center.y - h / 2, w: w, h: h, color: color)
+        var s = Surface.rect(name: name, x: center.x - w / 2, y: center.y - h / 2, w: w, h: h, color: color)
+        s.fitToFirstMaterial = false   // すでに素材の比率になっている
+        s.contentAspect = a
+        return s
     }
 
     static let placeholder = Surface.rect(name: "", x: 0, y: 0, w: 1, h: 1, color: .palette(0))
+}
+
+extension Surface {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.value(.id, default: UUID())
+        name = try c.value(.name, default: "投影レイヤー")
+        visible = try c.value(.visible, default: true)
+        corners = try c.decode([P2].self, forKey: .corners)
+        mesh = try c.value(.mesh, default: .identity(cols: 2, rows: 2))
+        color = try c.value(.color, default: .palette(0))
+        feather = try c.value(.feather, default: Feather())
+        // 古いファイルの投影レイヤーは位置合わせ済みかもしれないので、勝手に変えない
+        fitToFirstMaterial = try c.value(.fitToFirstMaterial, default: false)
+        contentAspect = try c.decodeIfPresent(Double.self, forKey: .contentAspect)
+        opacity = try c.value(.opacity, default: 1.0)
+        fade = try c.value(.fade, default: 0.5)
+        clips = try c.value(.clips, default: [])
+    }
+}
+
+/// グリッドの1マスに入る素材。
+struct Clip: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var source: SourceKind = .media
+    var mediaID: UUID?
+    var color = RGBA.palette(0)
+    var fit: FitMode = .contain
+    /// 素材から切り出す範囲
+    var crop = CropRect()
+
+    enum CodingKeys: String, CodingKey {
+        case id, source, mediaID, color, fit, crop
+    }
+
+    static let placeholder = Clip()
+
+    static func media(_ id: UUID) -> Clip { Clip(source: .media, mediaID: id) }
+}
+
+extension Clip {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.value(.id, default: UUID())
+        source = try c.value(.source, default: .media)
+        mediaID = try c.decodeIfPresent(UUID.self, forKey: .mediaID)
+        color = try c.value(.color, default: .palette(0))
+        fit = try c.value(.fit, default: .contain)
+        crop = try c.value(.crop, default: CropRect())
+    }
 }
 
 /// 黒で塗りつぶすマスク。反転すると外側を塗る。
@@ -233,18 +395,148 @@ struct MediaItem: Identifiable, Codable, Equatable {
 }
 
 struct Project: Codable, Equatable {
-    var version = 1
+    /// 3: 投影レイヤーが素材の行も持つ（レイヤーと統合）
+    /// 2: 投影レイヤー（形）とレイヤー（素材の行）が別
+    /// 1: 面が素材を1つだけ持つ
+    static let currentVersion = 3
+
+    var version = Project.currentVersion
     var canvasWidth = 1920
     var canvasHeight = 1080
+    /// 投影レイヤー。配列の前ほど下（奥）に重なる
     var surfaces: [Surface] = []
     var masks: [MaskShape] = []
     var media: [MediaItem] = []
+    /// グリッドの列の数
+    var columnCount = 4
+
+    enum CodingKeys: String, CodingKey {
+        case version, canvasWidth, canvasHeight, surfaces, masks, media, columnCount
+    }
+
+    private enum LegacyKeys: String, CodingKey {
+        case layers
+    }
 
     var aspect: Double { Double(canvasWidth) / Double(max(canvasHeight, 1)) }
 
+    func surface(_ id: UUID?) -> Surface? {
+        guard let id else { return nil }
+        return surfaces.first { $0.id == id }
+    }
+
+    func mediaItem(_ id: UUID?) -> MediaItem? {
+        guard let id else { return nil }
+        return media.first { $0.id == id }
+    }
+
+    mutating func lockSurfaceAspects() {
+        for i in surfaces.indices {
+            surfaces[i].lockContentAspect(canvasWidth: canvasWidth, canvasHeight: canvasHeight)
+        }
+    }
+
     static var sample: Project {
         var p = Project()
-        p.surfaces = [Surface.rect(name: "面 1", x: 0.25, y: 0.2, w: 0.5, h: 0.6, color: .palette(0))]
+        p.surfaces = [Surface.rect(name: "投影レイヤー 1", x: 0.25, y: 0.2, w: 0.5, h: 0.6, color: .palette(0))]
+        p.lockSurfaceAspects()
         return p
     }
+}
+
+extension Project {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.value(.version, default: 1)
+        canvasWidth = try c.value(.canvasWidth, default: 1920)
+        canvasHeight = try c.value(.canvasHeight, default: 1080)
+        surfaces = try c.value(.surfaces, default: [])
+        masks = try c.value(.masks, default: [])
+        media = try c.value(.media, default: [])
+        columnCount = max(1, try c.value(.columnCount, default: 4))
+
+        if version < 2 {
+            // 版 1 は面が素材を1つ持っていたので、その面の1列目に入れる
+            let legacy = try c.value(.surfaces, default: [LegacySurfaceContent]())
+            for item in legacy {
+                guard let source = item.source, source != .testPattern,
+                      let i = surfaces.firstIndex(where: { $0.id == item.id }) else { continue }
+                var clip = Clip(source: source, mediaID: item.mediaID)
+                clip.color = item.color ?? .palette(0)
+                clip.crop = item.crop ?? CropRect()
+                clip.fit = .stretch   // 以前は面いっぱいに引き伸ばしていた
+                surfaces[i].setClip(clip, at: 0)
+            }
+        } else if version < 3 {
+            let lc = try decoder.container(keyedBy: LegacyKeys.self)
+            let layers = try lc.value(.layers, default: [LegacyLayer]())
+            surfaces = Self.merge(surfaces: surfaces, layers: layers)
+        }
+        version = Project.currentVersion
+        // 比率を持たない古い投影レイヤーは、保存されていた四隅の形の比率にする
+        lockSurfaceAspects()
+        columnCount = max(columnCount, surfaces.map(\.clips.count).max() ?? 0)
+    }
+
+    /// 版 2 の「形」と「素材の行」を、行ごとの投影レイヤーにまとめる。
+    /// 同じ形を2つ以上の行が使っていたら形をコピーする。どの行も使っていない形は素材なしで奥に残す。
+    private static func merge(surfaces: [Surface], layers: [LegacyLayer]) -> [Surface] {
+        var claimed = Set<UUID>()
+        var rows: [Surface] = []
+        for (n, layer) in layers.enumerated() {
+            var s: Surface
+            if let sid = layer.surfaceID, let base = surfaces.first(where: { $0.id == sid }) {
+                s = base
+                if claimed.contains(sid) {
+                    s.id = UUID()
+                    s.name = "\(base.name)（\(layer.name)）"
+                }
+                claimed.insert(sid)
+            } else {
+                // 投影先のなかった行は、真ん中に新しい形を作る
+                s = Surface.rect(name: layer.name, x: 0.3, y: 0.3, w: 0.4, h: 0.4, color: .palette(surfaces.count + n))
+                s.fitToFirstMaterial = false
+            }
+            s.visible = s.visible && layer.visible
+            s.opacity = layer.opacity
+            s.fade = layer.fade
+            s.clips = layer.clips
+            rows.append(s)
+        }
+        return surfaces.filter { !claimed.contains($0.id) } + rows
+    }
+}
+
+/// 版 2 のレイヤー（グリッドの1行）。
+private struct LegacyLayer: Decodable {
+    var name = "レイヤー"
+    var visible = true
+    var surfaceID: UUID?
+    var opacity = 1.0
+    var fade = 0.5
+    var clips: [Clip?] = []
+
+    enum CodingKeys: String, CodingKey {
+        case name, visible, surfaceID, opacity, fade, clips
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.value(.name, default: "レイヤー")
+        visible = try c.value(.visible, default: true)
+        surfaceID = try c.decodeIfPresent(UUID.self, forKey: .surfaceID)
+        opacity = try c.value(.opacity, default: 1.0)
+        fade = try c.value(.fade, default: 0.5)
+        clips = try c.value(.clips, default: [])
+    }
+}
+
+/// 版 1 の面に入っていた素材の情報。
+private struct LegacySurfaceContent: Decodable {
+    var id: UUID
+    var source: SourceKind?
+    var mediaID: UUID?
+    var color: RGBA?
+    var crop: CropRect?
+    var opacity: Double?
 }

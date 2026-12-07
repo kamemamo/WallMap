@@ -6,6 +6,15 @@ import UniformTypeIdentifiers
 enum Selection: Hashable {
     case surface(UUID)
     case mask(UUID)
+    /// グリッドのマス（投影レイヤー, 列）
+    case clip(UUID, Int)
+}
+
+/// 投影レイヤーでいま出している列と、切り替え前の列（フェード用）。保存はしない。
+struct LayerPlayback: Equatable {
+    var column: Int?
+    var previous: Int?
+    var start: Double
 }
 
 enum EditMode: String, CaseIterable, Identifiable {
@@ -55,6 +64,10 @@ final class AppModel {
     /// 出力中の出力先の名前。閉じていれば nil。
     var outputStatus: String?
     var alertMessage: String?
+    /// すべての面にテストパターンを出す（位置合わせ用）
+    var showTestPattern = false
+    /// 投影レイヤーごとの再生状態（本番中の操作なので取り消しの対象にしない）
+    var playback: [UUID: LayerPlayback] = [:]
 
     private var currentSelection: Selection?
     private var currentMode: EditMode = .corners
@@ -76,6 +89,7 @@ final class AppModel {
     }
 
     @ObservationIgnored let renderer: Renderer
+    @ObservationIgnored let thumbnails = ThumbnailStore()
     @ObservationIgnored private(set) var output: OutputController!
     @ObservationIgnored private var undoStack: [Project] = []
     @ObservationIgnored private var redoStack: [Project] = []
@@ -137,6 +151,7 @@ final class AppModel {
         switch selection {
         case .surface(let id) where surfaceIndex(id) == nil: selection = nil
         case .mask(let id) where maskIndex(id) == nil: selection = nil
+        case .clip(let id, _) where surfaceIndex(id) == nil: selection = nil
         default: break
         }
         if let i = selectedPoint, let sel = selection, i >= handles(for: sel).count { selectedPoint = nil }
@@ -188,20 +203,32 @@ final class AppModel {
         case .mask(let id):
             guard let i = maskIndex(id) else { return [] }
             return project.masks[i].points
+        case .clip:
+            return []
         }
     }
 
-    func handleTarget(_ sel: Selection, _ index: Int) -> DragTarget {
+    func handleTarget(_ sel: Selection, _ index: Int) -> DragTarget? {
         switch sel {
         case .surface(let id): editMode == .corners ? .surfaceCorner(id, index) : .meshPoint(id, index)
         case .mask(let id): .maskPoint(id, index)
+        case .clip: nil
         }
     }
 
-    func moveTarget(_ sel: Selection) -> DragTarget {
+    func moveTarget(_ sel: Selection) -> DragTarget? {
         switch sel {
         case .surface(let id): .moveSurface(id)
         case .mask(let id): .moveMask(id)
+        case .clip: nil
+        }
+    }
+
+    /// ガイドで強調する投影レイヤー（選んだもの、または選んだマスの行）。
+    var highlightedSurfaceID: UUID? {
+        switch selection {
+        case .surface(let id), .clip(let id, _): id
+        default: nil
         }
     }
 
@@ -222,10 +249,14 @@ final class AppModel {
         switch target {
         case .surfaceCorner(let id, let i):
             guard let si = surfaceIndex(id), i < 4 else { return }
+            lockAspect(si)
             project.surfaces[si].corners[i] += d
+            project.surfaces[si].fitToFirstMaterial = false
         case .meshPoint(let id, let i):
             guard let si = surfaceIndex(id), i < project.surfaces[si].mesh.points.count else { return }
+            lockAspect(si)
             let s = project.surfaces[si]
+            project.surfaces[si].fitToFirstMaterial = false
             let h = s.homography
             let moved = h.apply(s.mesh.points[i]) + d
             if let k = s.meshCornerIndices.firstIndex(of: i) {
@@ -246,16 +277,18 @@ final class AppModel {
         }
     }
 
+    /// 四隅を動かす前に、映す中身の比率を今の形で決めておく（動かしても中身の比率は変えない）。
+    private func lockAspect(_ si: Int) {
+        project.surfaces[si].lockContentAspect(canvasWidth: project.canvasWidth, canvasHeight: project.canvasHeight)
+    }
+
     /// 選択中の点（なければ項目全体）をキャンバスのピクセル単位で動かす。
     func nudge(dx: Double, dy: Double) {
         guard let sel = selection else { return }
         let d = P2(dx / Double(project.canvasWidth), dy / Double(project.canvasHeight))
+        guard let target = selectedPoint.flatMap({ handleTarget(sel, $0) }) ?? moveTarget(sel) else { return }
         pushUndo(coalescing: "nudge")
-        if let i = selectedPoint {
-            move(handleTarget(sel, i), by: d)
-        } else {
-            move(moveTarget(sel), by: d)
-        }
+        move(target, by: d)
     }
 
     func cycleHandle(backward: Bool) {
@@ -292,6 +325,10 @@ final class AppModel {
         let minX = c.map(\.x).min()!, maxX = c.map(\.x).max()!
         let minY = c.map(\.y).min()!, maxY = c.map(\.y).max()!
         project.surfaces[i].corners = [P2(minX, minY), P2(maxX, minY), P2(maxX, maxY), P2(minX, maxY)]
+        // 映す中身の比率の長方形にする（素材がぴったり収まる形）
+        if let a = project.surfaces[i].contentAspect {
+            project.surfaces[i].fitAspect(a, canvasWidth: project.canvasWidth, canvasHeight: project.canvasHeight)
+        }
     }
 
     /// マスクの辺の近くなら点を追加する。distance はキャンバス座標→画面上の距離の換算。
@@ -323,12 +360,19 @@ final class AppModel {
 
     func addSurface() {
         pushUndo()
+        let s = appendNewSurface()
+        selection = .surface(s.id)
+    }
+
+    /// 新しい投影レイヤーを足す（取り消しの記録と選択はしない）。
+    @discardableResult
+    func appendNewSurface() -> Surface {
         let n = project.surfaces.count
         let offset = Double(n % 6) * 0.03
-        // 新しい面は常にテストパターン。写真や動画は自分で選んだときだけ映す
-        let s = Surface.rect(name: "面 \(n + 1)", x: 0.3 + offset, y: 0.3 + offset, w: 0.4, h: 0.4, color: .palette(n))
+        var s = Surface.rect(name: "投影レイヤー \(n + 1)", x: 0.3 + offset, y: 0.3 + offset, w: 0.4, h: 0.4, color: .palette(n))
+        s.lockContentAspect(canvasWidth: project.canvasWidth, canvasHeight: project.canvasHeight)
         project.surfaces.append(s)
-        selection = .surface(s.id)
+        return s
     }
 
     func addMask() {
@@ -351,6 +395,7 @@ final class AppModel {
             s.id = UUID()
             s.name += " のコピー"
             s.corners = s.corners.map { $0 + P2(0.02, 0.02) }
+            s.fitToFirstMaterial = false
             project.surfaces.insert(s, at: i + 1)
             selection = .surface(s.id)
         case .mask(let id):
@@ -362,7 +407,7 @@ final class AppModel {
             m.points = m.points.map { $0 + P2(0.02, 0.02) }
             project.masks.insert(m, at: i + 1)
             selection = .mask(m.id)
-        case nil:
+        case .clip, nil:
             break
         }
     }
@@ -376,22 +421,41 @@ final class AppModel {
         pushUndo()
         if selection == sel { selection = nil }
         switch sel {
-        case .surface(let id): project.surfaces.removeAll { $0.id == id }
-        case .mask(let id): project.masks.removeAll { $0.id == id }
+        case .surface(let id):
+            project.surfaces.removeAll { $0.id == id }
+            playback[id] = nil
+        case .mask(let id):
+            project.masks.removeAll { $0.id == id }
+        case .clip(let id, let column):
+            guard let i = surfaceIndex(id) else { return }
+            project.surfaces[i].setClip(nil, at: column)
+            if playback[id]?.column == column { playback[id] = nil }
         }
     }
 
     func toggleVisible(_ sel: Selection) {
         pushUndo()
         switch sel {
-        case .surface(let id): if let i = surfaceIndex(id) { project.surfaces[i].visible.toggle() }
+        case .surface(let id), .clip(let id, _): if let i = surfaceIndex(id) { project.surfaces[i].visible.toggle() }
         case .mask(let id): if let i = maskIndex(id) { project.masks[i].visible.toggle() }
         }
     }
 
-    func moveSurfaces(from: IndexSet, to: Int) {
+    /// 手前（配列の後ろ）から並べた一覧での並べ替え。サイドバー用。
+    func moveSurfacesFrontFirst(from: IndexSet, to: Int) {
         pushUndo()
-        project.surfaces.move(fromOffsets: from, toOffset: to)
+        var list = Array(project.surfaces.reversed())
+        list.move(fromOffsets: from, toOffset: to)
+        project.surfaces = list.reversed()
+    }
+
+    /// up = true で一つ手前へ。
+    func moveSurface(_ id: UUID, up: Bool) {
+        guard let i = surfaceIndex(id) else { return }
+        let j = up ? i + 1 : i - 1
+        guard project.surfaces.indices.contains(j) else { return }
+        pushUndo()
+        project.surfaces.swapAt(i, j)
     }
 
     func moveMasks(from: IndexSet, to: Int) {
@@ -401,18 +465,24 @@ final class AppModel {
 
     // MARK: - メディア
 
-    /// - Parameter surfaceID: 指定すると、読み込んだ最初のメディアをその面に映す（インスペクタから読み込んだとき）。
-    func importMedia(assignTo surfaceID: UUID? = nil) {
+    /// 読み込んだ素材の行き先。
+    enum MediaTarget {
+        /// 素材の一覧に入れるだけ（グリッドへはドラッグで入れる）
+        case library
+        /// グリッドのマス（複数なら右の列へ続けて入れる）。マスの「読み込んで入れる」から
+        case cell(UUID, Int)
+    }
+
+    func importMedia(to target: MediaTarget = .library) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image, .movie, .video]
         panel.allowsMultipleSelection = true
-        panel.message = "面に映す動画・画像を選んでください"
+        panel.message = "動画・画像を選んでください"
         guard panel.runModal() == .OK else { return }
-        addMedia(urls: panel.urls, assignTo: surfaceID)
+        addMedia(urls: panel.urls, to: target)
     }
 
-    /// メディアを登録する。assignTo を指定しなければ、メディアごとに同じ縦横比の面を作って映す。
-    func addMedia(urls: [URL], assignTo surfaceID: UUID? = nil) {
+    func addMedia(urls: [URL], to target: MediaTarget = .library) {
         let items = Self.mediaItems(from: urls)
         guard !items.isEmpty else { return }
         Task { @MainActor in
@@ -427,29 +497,31 @@ final class AppModel {
             }
             pushUndo()
             project.media += sized
-
-            if let surfaceID, let i = surfaceIndex(surfaceID) {
-                project.surfaces[i].source = .media
-                project.surfaces[i].mediaID = sized[0].id
-                return
+            if case .cell(let surfaceID, let column) = target, let si = surfaceIndex(surfaceID) {
+                for (k, item) in sized.enumerated() {
+                    project.surfaces[si].setClip(.media(item.id), at: column + k)
+                }
+                ensureColumns(column + sized.count)
+                autoFit(surfaceID, to: sized[0].id)
+                selection = .clip(surfaceID, column)
+                trigger(surfaceID, column: column)
             }
-            var lastID: UUID?
-            for (k, item) in sized.enumerated() {
-                let n = project.surfaces.count
-                let offset = Double(k % 6) * 0.03
-                var s = Surface.fitted(
-                    name: (item.name as NSString).deletingPathExtension,
-                    aspect: item.aspect ?? 16.0 / 9.0,
-                    canvasWidth: project.canvasWidth, canvasHeight: project.canvasHeight,
-                    center: P2(0.5 + offset, 0.5 + offset), color: .palette(n)
-                )
-                s.source = .media
-                s.mediaID = item.id
-                project.surfaces.append(s)
-                lastID = s.id
-            }
-            if let lastID { selection = .surface(lastID) }
         }
+    }
+
+    /// 素材と同じ縦横比の投影レイヤーを作る（素材はまだ入れない。グリッドで入れる）。
+    func addSurfaceMatching(_ mediaID: UUID) {
+        guard let item = project.mediaItem(mediaID) else { return }
+        pushUndo()
+        let n = project.surfaces.count
+        let offset = Double(n % 6) * 0.03
+        let s = Surface.fitted(
+            name: "投影レイヤー \(n + 1)", aspect: item.aspect ?? 16.0 / 9.0,
+            canvasWidth: project.canvasWidth, canvasHeight: project.canvasHeight,
+            center: P2(0.5 + offset, 0.5 + offset), color: .palette(n)
+        )
+        project.surfaces.append(s)
+        selection = .surface(s.id)
     }
 
     private static func mediaItems(from urls: [URL]) -> [MediaItem] {
@@ -469,24 +541,13 @@ final class AppModel {
         return added
     }
 
-    /// 選択中の面に、指定したメディアを映す。
-    func assignMediaToSelectedSurface(_ mediaID: UUID) {
-        guard case .surface(let id) = selection, let i = surfaceIndex(id) else { return }
-        pushUndo()
-        project.surfaces[i].source = .media
-        project.surfaces[i].mediaID = mediaID
-    }
-
-    var selectedSurfaceName: String? {
-        guard case .surface(let id) = selection, let i = surfaceIndex(id) else { return nil }
-        return project.surfaces[i].name
-    }
-
     func removeMedia(_ id: UUID) {
         pushUndo()
         project.media.removeAll { $0.id == id }
-        for i in project.surfaces.indices where project.surfaces[i].mediaID == id {
-            project.surfaces[i].mediaID = nil
+        for i in project.surfaces.indices {
+            for c in project.surfaces[i].clips.indices where project.surfaces[i].clips[c]?.mediaID == id {
+                project.surfaces[i].clips[c]?.mediaID = nil
+            }
         }
     }
 
@@ -502,6 +563,7 @@ final class AppModel {
         project = .sample
         projectURL = nil
         selection = nil
+        playback = [:]
     }
 
     func openProject() {
@@ -516,9 +578,10 @@ final class AppModel {
             project = p
             projectURL = url
             selection = nil
+            playback = [:]
             let missing = p.media.filter { !FileManager.default.fileExists(atPath: $0.path) }
             if !missing.isEmpty {
-                alertMessage = "見つからないメディアがあります:\n" + missing.map(\.path).joined(separator: "\n")
+                alertMessage = "見つからない素材があります:\n" + missing.map(\.path).joined(separator: "\n")
             }
         } catch {
             alertMessage = "開けませんでした: \(error.localizedDescription)"

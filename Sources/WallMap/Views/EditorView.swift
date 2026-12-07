@@ -9,11 +9,15 @@ struct EditorView: View {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
         } detail: {
-            VStack(spacing: 0) {
-                MappingCanvas(model: model)
-                    .frame(minWidth: 480, minHeight: 320)
-                Divider()
-                HintBar()
+            VSplitView {
+                VStack(spacing: 0) {
+                    MappingCanvas(model: model)
+                        .frame(minWidth: 480, minHeight: 260)
+                    Divider()
+                    HintBar()
+                }
+                ClipGridView()
+                    .frame(minHeight: 150, idealHeight: 260)
             }
             .inspector(isPresented: $model.showInspector) {
                 InspectorView()
@@ -55,12 +59,16 @@ private struct EditorToolbar: ToolbarContent {
             .help("四隅: 台形補正 (⌘1) / メッシュ: 曲面に合わせる細かい変形 (⌘2)")
         }
         ToolbarItemGroup {
-            Button { model.addSurface() } label: { Label("面を追加", systemImage: "plus.rectangle") }
-                .help("面を追加 (⌘T)")
+            Button { model.addSurface() } label: { Label("投影レイヤーを追加", systemImage: "plus.rectangle") }
+                .help("投影レイヤーを追加 (⌘T)")
             Button { model.addMask() } label: { Label("マスクを追加", systemImage: "rectangle.dashed") }
                 .help("マスクを追加 (⇧⌘M)")
-            Button { model.importMedia() } label: { Label("メディアを読み込む", systemImage: "photo.badge.plus") }
-                .help("動画・画像を読み込む (⌘I)")
+            Button { model.importMedia() } label: { Label("素材を読み込む", systemImage: "photo.badge.plus") }
+                .help("動画・画像を素材の一覧に読み込む (⌘I)。グリッドのマスへはドラッグで入れます")
+            Toggle(isOn: $model.showTestPattern) {
+                Label("テストパターン", systemImage: "checkerboard.rectangle")
+            }
+            .help("すべての投影レイヤーにテストパターンを出す（位置合わせ用, ⇧⌘T）")
             Button { model.isPlaying.toggle() } label: {
                 Label(model.isPlaying ? "一時停止" : "再生", systemImage: model.isPlaying ? "pause.fill" : "play.fill")
             }
@@ -123,8 +131,10 @@ private struct HintBar: View {
                 : "メッシュの点をドラッグで変形 ・ 点の数はインスペクタで変更 ・ 矢印キーで 1px ・ Tab で次の点"
         case .mask:
             "点をドラッグ ・ 辺をダブルクリックで点を追加 ・ 点を選んで Delete で削除"
+        case .clip:
+            "マスを押すと切り替え ・ 収め方や切り抜きはインスペクタで ・ 空のマスには左の素材をドラッグ"
         case nil:
-            "面をクリックで選択 ・ ⌘T で面を追加 ・ 動画や画像はウィンドウへドロップしても読み込めます"
+            "投影レイヤーをクリックで選択 ・ ⌘T で投影レイヤーを追加 ・ 動画や画像はウィンドウへドロップすると素材に入ります"
         }
     }
 }

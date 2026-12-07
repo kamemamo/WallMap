@@ -2,7 +2,7 @@ import Foundation
 
 /// GPU に渡す面の三角形メッシュ。
 struct SurfaceMesh {
-    /// 1頂点あたり6つの Float: キャンバス座標 xy, テクスチャ座標 uv, 面の内側座標 local。
+    /// 1頂点あたり6つの Float: キャンバス座標 xy, 予備の uv（今は local と同じ）, 面の内側座標 local。
     var vertices: [Float]
     var indices: [UInt32]
     /// 面の外周（キャンバス座標）。当たり判定とガイド線に使う。
@@ -32,8 +32,8 @@ extension Surface {
                 grid.append(p)
                 verts.append(Float(p.x))
                 verts.append(Float(p.y))
-                verts.append(Float(crop.x + u * crop.w))
-                verts.append(Float(crop.y + v * crop.h))
+                verts.append(Float(u))
+                verts.append(Float(v))
                 verts.append(Float(u))
                 verts.append(Float(v))
             }

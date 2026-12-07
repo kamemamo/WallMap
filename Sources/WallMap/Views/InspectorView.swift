@@ -8,6 +8,7 @@ struct InspectorView: View {
         switch model.selection {
         case .surface(let id): SurfaceInspector(id: id).id(id)
         case .mask(let id): MaskInspector(id: id).id(id)
+        case .clip(let id, let column): ClipInspector(surfaceID: id, column: column).id("\(id)-\(column)")
         case nil: ProjectInspector()
         }
     }
@@ -26,51 +27,68 @@ private struct SurfaceInspector: View {
         let h = Double(model.project.canvasHeight)
 
         Form {
-            Section("面") {
+            Section("投影レイヤー") {
                 TextField("名前", text: s.name)
                 Toggle("表示", isOn: s.visible)
-                SliderRow("不透明度", value: s.opacity, in: 0...1)
+                ColorPicker("ガイドの色", selection: s.color.swiftUIColor, supportsOpacity: false)
             }
 
-            Section("映すもの") {
-                Picker("種類", selection: s.source) {
-                    ForEach(SourceKind.allCases) { Text($0.label).tag($0) }
+            Section {
+                SliderRow("不透明度", value: s.opacity, in: 0...1)
+                SliderRow("フェード（秒）", value: s.fade, in: 0...5)
+                HStack {
+                    Button("上へ（手前に）") { model.moveSurface(id, up: true) }
+                    Button("下へ（奥に）") { model.moveSurface(id, up: false) }
                 }
-                if surface.source == .media {
-                    Picker("メディア", selection: s.mediaID) {
-                        Text("未選択").tag(UUID?.none)
-                        ForEach(model.project.media) { m in
-                            Text(m.name).tag(UUID?.some(m.id))
+            } header: {
+                Text("映し方")
+            } footer: {
+                Text("素材は下のグリッドのこの行で切り替えます。フェードはマスを押したときに前の素材から何秒かけて切り替えるか（0 ですぐ）").font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
+                LabeledContent("映す比率", value: ratioText(surface.contentAspect(
+                    canvasWidth: model.project.canvasWidth, canvasHeight: model.project.canvasHeight)))
+                Toggle("最初に入れた素材の比率に合わせる", isOn: s.fitToFirstMaterial)
+                Menu("素材の比率に合わせる") {
+                    let onThis = model.materials(on: id)
+                    if !onThis.isEmpty {
+                        Section("ここに映している素材") {
+                            ForEach(onThis) { m in
+                                Button(materialLabel(m)) { model.fitSurface(id, to: m.id) }
+                            }
                         }
                     }
-                    Button("動画・画像を読み込んでこの面に映す…") { model.importMedia(assignTo: id) }
+                    let others = model.project.media.filter { m in m.aspect != nil && !onThis.contains { $0.id == m.id } }
+                    if !others.isEmpty {
+                        Section("ほかの素材") {
+                            ForEach(others) { m in
+                                Button(materialLabel(m)) { model.fitSurface(id, to: m.id) }
+                            }
+                        }
+                    }
+                    if model.project.media.isEmpty {
+                        Text("素材がまだありません")
+                    }
                 }
-                if surface.source != .media {
-                    ColorPicker("色", selection: s.color.swiftUIColor, supportsOpacity: false)
-                }
-            }
-
-            if surface.source == .media {
-                Section {
-                    SliderRow("左", value: s.crop.x, in: 0...1)
-                    SliderRow("上", value: s.crop.y, in: 0...1)
-                    SliderRow("幅", value: s.crop.w, in: 0.01...1)
-                    SliderRow("高さ", value: s.crop.h, in: 0.01...1)
-                    Button("切り抜きをリセット") { s.wrappedValue.crop = CropRect() }
-                } header: {
-                    Text("入力の切り抜き")
-                } footer: {
-                    Text("1本の動画を複数の面に分けて映すときに使います").font(.caption).foregroundStyle(.secondary)
-                }
+            } header: {
+                Text("大きさ")
+            } footer: {
+                Text("素材は「映す比率」の長方形に収めてから四隅へ変形するので、四隅を動かしても黒みの量は変わりません。「最初に入れた素材の比率に合わせる」は四隅やメッシュを動かすと自動でオフになります。「素材の比率に合わせる」は中心と横幅を保って長方形に戻すので、四隅の位置合わせはやり直しになります（⌘Z で戻せます）")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section("四隅（キャンバス px）") {
                 ForEach(0..<4, id: \.self) { i in
                     CornerRow(label: ["左上", "右上", "右下", "左下"][i],
                               x: Binding(get: { s.wrappedValue.corners[i].x * w },
-                                         set: { s.wrappedValue.corners[i].x = $0 / w }),
+                                         set: { s.wrappedValue.lockContentAspect(canvasWidth: model.project.canvasWidth, canvasHeight: model.project.canvasHeight)
+                                                s.wrappedValue.corners[i].x = $0 / w
+                                                s.wrappedValue.fitToFirstMaterial = false }),
                               y: Binding(get: { s.wrappedValue.corners[i].y * h },
-                                         set: { s.wrappedValue.corners[i].y = $0 / h }))
+                                         set: { s.wrappedValue.lockContentAspect(canvasWidth: model.project.canvasWidth, canvasHeight: model.project.canvasHeight)
+                                                s.wrappedValue.corners[i].y = $0 / h
+                                                s.wrappedValue.fitToFirstMaterial = false }))
                 }
                 Button("四隅を長方形に戻す") { model.resetCorners(id) }
             }
@@ -107,6 +125,20 @@ private struct SurfaceInspector: View {
     }
 }
 
+private func ratioText(_ aspect: Double) -> String {
+    let common: [(String, Double)] = [("16:9", 16.0 / 9), ("4:3", 4.0 / 3), ("16:10", 1.6), ("1:1", 1), ("9:16", 9.0 / 16), ("3:4", 0.75), ("21:9", 21.0 / 9)]
+    if let hit = common.first(where: { abs($0.1 - aspect) < 0.01 }) {
+        return "\(hit.0)（\(String(format: "%.2f", aspect))）"
+    }
+    return String(format: "%.2f : 1", aspect)
+}
+
+private func materialLabel(_ m: MediaItem) -> String {
+    let name = (m.name as NSString).deletingPathExtension
+    guard let a = m.aspect else { return name }
+    return "\(name)　\(ratioText(a))"
+}
+
 private struct CornerRow: View {
     let label: String
     @Binding var x: Double
@@ -122,6 +154,82 @@ private struct CornerRow: View {
             .labelsHidden()
             .multilineTextAlignment(.trailing)
         }
+    }
+}
+
+// MARK: - クリップ（グリッドのマス）
+
+private struct ClipInspector: View {
+    @Environment(AppModel.self) private var model
+    let surfaceID: UUID
+    let column: Int
+
+    var body: some View {
+        let layerName = model.surface(surfaceID)?.name ?? ""
+        let exists = model.surface(surfaceID)?.clip(at: column) != nil
+        let c = model.clipBinding(surfaceID, column)
+        let clip = c.wrappedValue
+
+        Form {
+            Section("\(layerName) ・ \(column + 1) 列目") {
+                if exists {
+                    Picker("種類", selection: c.source) {
+                        ForEach(SourceKind.allCases) { Text($0.label).tag($0) }
+                    }
+                    if clip.source == .media {
+                        Picker("素材", selection: c.mediaID) {
+                            Text("未選択").tag(UUID?.none)
+                            ForEach(model.project.media) { m in Text(m.name).tag(UUID?.some(m.id)) }
+                        }
+                        Picker("収め方", selection: c.fit) {
+                            ForEach(FitMode.allCases) { Text($0.label).tag($0) }
+                        }
+                    } else {
+                        ColorPicker("色", selection: c.color.swiftUIColor, supportsOpacity: false)
+                    }
+                    Button(model.isActive(surfaceID, column) ? "頭から出し直す" : "このマスに切り替える") {
+                        model.trigger(surfaceID, column: column)
+                    }
+                } else {
+                    Text("空のマスです").foregroundStyle(.secondary)
+                    if !model.project.media.isEmpty {
+                        Menu("素材を入れる") {
+                            ForEach(model.project.media) { m in
+                                Button(m.name) { model.putMedia(m.id, surfaceID: surfaceID, column: column) }
+                            }
+                        }
+                    }
+                    Button("テストパターンを入れる") {
+                        model.setClip(Clip(source: .testPattern), surfaceID: surfaceID, column: column)
+                    }
+                    Button("単色を入れる") {
+                        model.setClip(Clip(source: .solidColor), surfaceID: surfaceID, column: column)
+                    }
+                }
+                Button("動画・画像を読み込んで入れる…") { model.importMedia(to: .cell(surfaceID, column)) }
+            }
+
+            if exists && clip.source == .media {
+                Section {
+                    SliderRow("左", value: c.crop.x, in: 0...1)
+                    SliderRow("上", value: c.crop.y, in: 0...1)
+                    SliderRow("幅", value: c.crop.w, in: 0.01...1)
+                    SliderRow("高さ", value: c.crop.h, in: 0.01...1)
+                    Button("切り抜きをリセット") { c.wrappedValue.crop = CropRect() }
+                } header: {
+                    Text("素材の切り抜き")
+                } footer: {
+                    Text("1本の動画を複数の投影レイヤーに分けて映すときに使います").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            if exists {
+                Section {
+                    Button("空にする", role: .destructive) { model.setClip(nil, surfaceID: surfaceID, column: column) }
+                }
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 
@@ -141,7 +249,7 @@ private struct MaskInspector: View {
                 LabeledContent("点の数", value: "\(m.wrappedValue.points.count)")
             }
             Section("操作") {
-                Text("点をドラッグして形を合わせます。辺をダブルクリックで点を追加、点を選んで Delete キーで削除できます。マスクは全ての面の上に黒で重なります。")
+                Text("点をドラッグして形を合わせます。辺をダブルクリックで点を追加、点を選んで Delete キーで削除できます。マスクは全ての投影レイヤーの上に黒で重なります。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -206,11 +314,10 @@ private struct ProjectInspector: View {
             Section("はじめかた") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("1. ツールバーの「出力」でプロジェクターを選ぶ")
-                    Text("2. 「出力にガイド」をオンにして、面の四隅を壁や物体に合わせる")
-                    Text("3. 曲面や歪みはメッシュモードで細かく合わせる")
-                    Text("4. 動画・画像を読み込み、面の「映すもの」で選ぶ")
-                    Text("5. はみ出す所はマスクで黒く隠す")
-                    Text("6. 本番前に「出力にガイド」をオフにする")
+                    Text("2. 「出力にガイド」をオンにして、投影レイヤーの四隅を壁や物体に合わせる（曲面はメッシュモードで）")
+                    Text("3. 素材を読み込み（⌘I）、左の一覧から下のグリッドのマスへドラッグして並べる（行が投影レイヤー、横が切り替える素材）")
+                    Text("4. はみ出す所はマスクで黒く隠す")
+                    Text("5. 本番前に「出力にガイド」をオフにし、マスや列の ▶︎ で切り替える")
                 }
                 .font(.callout)
                 .foregroundStyle(.secondary)

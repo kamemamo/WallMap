@@ -47,11 +47,11 @@ struct WallMapApp: App {
                     .disabled(!model.canRedo)
             }
             CommandMenu("マッピング") {
-                Button("面を追加") { model.addSurface() }
+                Button("投影レイヤーを追加") { model.addSurface() }
                     .keyboardShortcut("t")
                 Button("マスクを追加") { model.addMask() }
                     .keyboardShortcut("m", modifiers: [.command, .shift])
-                Button("動画・画像を読み込む…") { model.importMedia() }
+                Button("素材を読み込む…") { model.importMedia() }
                     .keyboardShortcut("i")
                 Divider()
                 Button("複製") { model.duplicateSelected() }
@@ -60,6 +60,12 @@ struct WallMapApp: App {
                 Button("削除") { model.deleteSelected() }
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(model.selection == nil)
+                Toggle("テストパターン", isOn: Binding(
+                    get: { model.showTestPattern }, set: { model.showTestPattern = $0 }
+                ))
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("全部消す") { model.stopAll() }
+                    .keyboardShortcut(".", modifiers: .command)
                 Divider()
                 Button("四隅モード") { model.editMode = .corners }
                     .keyboardShortcut("1")

@@ -9,9 +9,12 @@ enum Shaders {
     struct SurfaceVertex { float2 position; float2 uv; float2 local; };
     struct SurfaceOut { float4 position [[position]]; float2 uv; float2 local; };
 
-    // color: 色 / feather: 左右上下のブレンド幅
-    // params: 不透明度, ガンマ, ソース種別, 経過秒 / params2: テクスチャあり, 未使用...
-    struct SurfaceUniforms { float4 color; float4 feather; float4 params; float4 params2; };
+    // color: 色
+    // params: 不透明度, 種別(0 テストパターン / 1 単色 / 2 素材 / 3 暗いテストパターン), 経過秒, テクスチャあり
+    // crop: 素材から切り出す範囲 (x, y, w, h)
+    // fit: 中心からの拡大率 (x, y), 範囲外を透明にするか
+    struct SurfaceUniforms { float4 color; float4 params; float4 crop; float4 fit; };
+    struct FeatherUniforms { float4 feather; float4 params; };
 
     vertex SurfaceOut surface_vertex(uint vid [[vertex_id]],
                                      const device SurfaceVertex* verts [[buffer(0)]]) {
@@ -56,35 +59,46 @@ enum Shaders {
         return float4(col, 1.0);
     }
 
-    static float ramp(float x, float w) {
-        return w <= 0.0 ? 1.0 : clamp(x / w, 0.0, 1.0);
-    }
-
+    // 出力はアルファ乗算済み
     fragment float4 surface_fragment(SurfaceOut in [[stage_in]],
                                      constant SurfaceUniforms& u [[buffer(0)]],
                                      texture2d<float> tex [[texture(0)]]) {
         constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
-        int kind = int(u.params.z + 0.5);
+        int kind = int(u.params.y + 0.5);
+        float2 l = in.local;
         float4 c;
-        if (kind == 2 && u.params2.x > 0.5) {
-            c = tex.sample(s, in.uv);
+        if (kind == 2) {
+            float2 f = (l - 0.5) * u.fit.xy + 0.5;
+            if (u.fit.z > 0.5 && (any(f < 0.0) || any(f > 1.0))) {
+                return float4(0.0);   // 比率を保って収めたときの余白
+            }
+            if (u.params.w > 0.5) {
+                c = tex.sample(s, u.crop.xy + clamp(f, 0.0, 1.0) * u.crop.zw);
+            } else {
+                c = float4(testPattern(l, u.color.rgb, u.params.z).rgb * 0.3, 1.0);  // 読み込み中
+            }
         } else if (kind == 1) {
             c = float4(u.color.rgb, 1.0);
         } else {
-            c = testPattern(in.local, u.color.rgb, u.params.w);
-            if (kind == 2) { c.rgb *= 0.35; }   // メディア未設定・読み込み中は暗いパターン
+            c = testPattern(l, u.color.rgb, u.params.z);
+            if (kind == 3) { c.rgb *= 0.35; }
         }
+        return c * clamp(u.params.x, 0.0, 1.0);
+    }
 
-        // エッジブレンド: 光量を線形に落とし、プロジェクターのガンマで画素値に戻す
+    static float ramp(float x, float w) {
+        return w <= 0.0 ? 1.0 : clamp(x / w, 0.0, 1.0);
+    }
+
+    // エッジブレンド: すでに描いた色にこの値を掛ける（光量を線形に落とし、ガンマで画素値に戻す）
+    fragment float4 feather_fragment(SurfaceOut in [[stage_in]],
+                                     constant FeatherUniforms& u [[buffer(0)]]) {
         float2 l = in.local;
         float f = ramp(l.x, u.feather.x) * ramp(1.0 - l.x, u.feather.y)
                 * ramp(l.y, u.feather.z) * ramp(1.0 - l.y, u.feather.w);
         f = f * f * (3.0 - 2.0 * f);
-        f = pow(f, 1.0 / max(u.params.y, 0.1));
-
-        // c はアルファ乗算済み（画像テクスチャも乗算済みで作っている）
-        float k = clamp(u.params.x * f, 0.0, 1.0);
-        return c * k;
+        f = pow(f, 1.0 / max(u.params.x, 0.1));
+        return float4(f);
     }
 
     // ---- ガイド・マスク ----

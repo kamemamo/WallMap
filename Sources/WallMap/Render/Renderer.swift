@@ -23,6 +23,7 @@ final class Renderer {
     let media: MediaLibrary
     private let queue: MTLCommandQueue
     private let surfacePipeline: MTLRenderPipelineState
+    private let featherPipeline: MTLRenderPipelineState
     private let overlayPipeline: MTLRenderPipelineState
     private let stencilPipeline: MTLRenderPipelineState
     private let dsOff: MTLDepthStencilState
@@ -38,9 +39,20 @@ final class Renderer {
 
     private struct SurfaceUniforms {
         var color: SIMD4<Float>
+        var params: SIMD4<Float>
+        var crop: SIMD4<Float>
+        var fit: SIMD4<Float>
+    }
+
+    private struct FeatherUniforms {
         var feather: SIMD4<Float>
         var params: SIMD4<Float>
-        var params2: SIMD4<Float>
+    }
+
+    /// 1回の描画で面に重ねる素材。
+    struct ClipPass {
+        var clip: Clip
+        var alpha: Double
     }
 
     init() throws {
@@ -58,13 +70,21 @@ final class Renderer {
             throw RendererError.setupFailed("シェーダー: \(error.localizedDescription)")
         }
 
-        func pipeline(_ vertex: String, _ fragment: String, writeColor: Bool) throws -> MTLRenderPipelineState {
+        func pipeline(_ vertex: String, _ fragment: String, writeColor: Bool,
+                      multiply: Bool = false) throws -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = library.makeFunction(name: vertex)
             d.fragmentFunction = library.makeFunction(name: fragment)
             let ca = d.colorAttachments[0]!
             ca.pixelFormat = Renderer.colorFormat
-            if writeColor {
+            if multiply {
+                // すでに描いた色に、シェーダーの出力を掛ける
+                ca.isBlendingEnabled = true
+                ca.sourceRGBBlendFactor = .zero
+                ca.destinationRGBBlendFactor = .sourceColor
+                ca.sourceAlphaBlendFactor = .zero
+                ca.destinationAlphaBlendFactor = .sourceAlpha
+            } else if writeColor {
                 ca.isBlendingEnabled = true
                 ca.sourceRGBBlendFactor = .one
                 ca.destinationRGBBlendFactor = .oneMinusSourceAlpha
@@ -80,6 +100,7 @@ final class Renderer {
 
         do {
             surfacePipeline = try pipeline("surface_vertex", "surface_fragment", writeColor: true)
+            featherPipeline = try pipeline("surface_vertex", "feather_fragment", writeColor: true, multiply: true)
             overlayPipeline = try pipeline("overlay_vertex", "overlay_fragment", writeColor: true)
             stencilPipeline = try pipeline("overlay_vertex", "overlay_fragment", writeColor: false)
         } catch {
@@ -140,8 +161,20 @@ final class Renderer {
             originX: rect.minX, originY: rect.minY, width: rect.width, height: rect.height, znear: 0, zfar: 1
         ))
 
-        media.sync(project.media, playing: model.isPlaying)
-        let time = Float(CACurrentMediaTime() - startTime)
+        let now = CACurrentMediaTime()
+        let time = Float(now - startTime)
+
+        // 投影レイヤーごとに、いま映す素材とフェードの具合を決める
+        var passesBySurface: [UUID: [ClipPass]] = [:]
+        var activeMedia = Set<UUID>()
+        for surface in project.surfaces {
+            let passes = Self.passes(for: surface, playback: model.playback[surface.id], now: now)
+            for p in passes where p.clip.source == .media {
+                if let id = p.clip.mediaID { activeMedia.insert(id) }
+            }
+            passesBySurface[surface.id] = passes
+        }
+        media.sync(project.media, playing: model.isPlaying, active: activeMedia)
 
         // 編集画面ではキャンバス部分を黒にする
         if !isOutput {
@@ -150,13 +183,27 @@ final class Renderer {
             drawOverlay(bgQuad.vertices, enc: enc, pipeline: overlayPipeline, depthStencil: dsOff)
         }
 
-        // 面（配列の後ろほど上に重なる）
+        // 投影レイヤー（配列の後ろほど上に重なる）
         var meshes: [UUID: SurfaceMesh] = [:]
+        let showEmptyPattern = !isOutput || model.showGuidesOnOutput
         for surface in project.surfaces {
             let mesh = cachedMesh(for: surface)
             meshes[surface.id] = mesh
-            guard surface.visible else { continue }
-            drawSurface(surface, mesh: mesh, enc: enc, time: time)
+            guard surface.visible, let geometry = buffers(for: mesh) else { continue }
+            let passes = passesBySurface[surface.id] ?? []
+            if model.showTestPattern {
+                drawPattern(surface, geometry: geometry, kind: 0, enc: enc, time: time)
+            } else if passes.isEmpty {
+                // 何も映していない面は、合わせやすいよう暗いテストパターンを出す（本番の出力では出さない）
+                if showEmptyPattern { drawPattern(surface, geometry: geometry, kind: 3, enc: enc, time: time) }
+            } else {
+                let sa = surface.contentAspect(canvasWidth: project.canvasWidth, canvasHeight: project.canvasHeight)
+                for pass in passes {
+                    drawClip(pass, surface: surface, surfaceAspect: sa, geometry: geometry, enc: enc,
+                             project: project, time: time)
+                }
+            }
+            drawFeather(surface, geometry: geometry, enc: enc)
         }
 
         // マスク
@@ -189,26 +236,86 @@ final class Renderer {
         return mesh
     }
 
-    private func drawSurface(_ s: Surface, mesh: SurfaceMesh, enc: MTLRenderCommandEncoder, time: Float) {
+    /// 投影レイヤーの素材と、切り替え中ならフェードアウトしていく前の素材。
+    nonisolated static func passes(for layer: Surface, playback: LayerPlayback?, now: Double) -> [ClipPass] {
+        guard layer.visible, let playback else { return [] }
+        let t = layer.fade <= 0 ? 1 : min(max((now - playback.start) / layer.fade, 0), 1)
+        let current = playback.column.flatMap { layer.clip(at: $0) }
+        let previous = t < 1 ? playback.previous.flatMap { layer.clip(at: $0) } : nil
+        var out: [ClipPass] = []
+        if let previous {
+            // 新しい素材の下で消えていく。明るさの落ち込みが少ないよう 1 - t² で下げる
+            out.append(ClipPass(clip: previous, alpha: current == nil ? 1 - t : 1 - t * t))
+        }
+        if let current { out.append(ClipPass(clip: current, alpha: t)) }
+        return out.map { ClipPass(clip: $0.clip, alpha: $0.alpha * layer.opacity) }
+    }
+
+    private struct GeometryBuffers {
+        let vertices: MTLBuffer
+        let indices: MTLBuffer
+        let count: Int
+    }
+
+    private func buffers(for mesh: SurfaceMesh) -> GeometryBuffers? {
         guard !mesh.indices.isEmpty,
               let vb = device.makeBuffer(bytes: mesh.vertices, length: mesh.vertices.count * MemoryLayout<Float>.stride),
               let ib = device.makeBuffer(bytes: mesh.indices, length: mesh.indices.count * MemoryLayout<UInt32>.stride)
-        else { return }
+        else { return nil }
+        return GeometryBuffers(vertices: vb, indices: ib, count: mesh.indices.count)
+    }
 
-        let tex = s.source == .media ? media.texture(for: s.mediaID) : nil
+    private func drawGeometry(_ g: GeometryBuffers, enc: MTLRenderCommandEncoder) {
+        enc.setVertexBuffer(g.vertices, offset: 0, index: 0)
+        enc.drawIndexedPrimitives(type: .triangle, indexCount: g.count, indexType: .uint32,
+                                  indexBuffer: g.indices, indexBufferOffset: 0)
+    }
+
+    private func drawPattern(_ s: Surface, geometry: GeometryBuffers, kind: Float,
+                             enc: MTLRenderCommandEncoder, time: Float) {
+        var u = SurfaceUniforms(color: s.color.simd, params: SIMD4(1, kind, time, 0),
+                                crop: SIMD4(0, 0, 1, 1), fit: SIMD4(1, 1, 0, 0))
+        enc.setRenderPipelineState(surfacePipeline)
+        enc.setDepthStencilState(dsOff)
+        enc.setFragmentBytes(&u, length: MemoryLayout<SurfaceUniforms>.stride, index: 0)
+        enc.setFragmentTexture(dummyTexture, index: 0)
+        drawGeometry(geometry, enc: enc)
+    }
+
+    private func drawClip(_ pass: ClipPass, surface: Surface, surfaceAspect sa: Double, geometry: GeometryBuffers,
+                          enc: MTLRenderCommandEncoder, project: Project, time: Float) {
+        let clip = pass.clip
+        guard pass.alpha > 0.001 else { return }
+        var tex: MTLTexture?
+        var fit = SIMD4<Float>(1, 1, 0, 0)
+        if clip.source == .media {
+            tex = media.texture(for: clip.mediaID)
+            let ma = project.mediaItem(clip.mediaID)?.aspect ?? media.textureAspect(for: clip.mediaID) ?? sa
+            let cropAspect = ma * clip.crop.w / max(clip.crop.h, 1e-6)
+            let k = clip.fit.scale(mediaAspect: cropAspect, surfaceAspect: sa)
+            fit = SIMD4(Float(k.x), Float(k.y), clip.fit == .contain ? 1 : 0, 0)
+        }
         var u = SurfaceUniforms(
-            color: s.color.simd,
-            feather: s.feather.simd,
-            params: SIMD4(Float(s.opacity), Float(s.feather.gamma), s.source.shaderValue, time),
-            params2: SIMD4(tex == nil ? 0 : 1, 0, 0, 0)
+            color: clip.color.simd,
+            params: SIMD4(Float(pass.alpha), clip.source.shaderValue, time, tex == nil ? 0 : 1),
+            crop: SIMD4(Float(clip.crop.x), Float(clip.crop.y), Float(clip.crop.w), Float(clip.crop.h)),
+            fit: fit
         )
         enc.setRenderPipelineState(surfacePipeline)
         enc.setDepthStencilState(dsOff)
-        enc.setVertexBuffer(vb, offset: 0, index: 0)
         enc.setFragmentBytes(&u, length: MemoryLayout<SurfaceUniforms>.stride, index: 0)
         enc.setFragmentTexture(tex ?? dummyTexture, index: 0)
-        enc.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indices.count, indexType: .uint32,
-                                  indexBuffer: ib, indexBufferOffset: 0)
+        drawGeometry(geometry, enc: enc)
+    }
+
+    private func drawFeather(_ s: Surface, geometry: GeometryBuffers, enc: MTLRenderCommandEncoder) {
+        let f = s.feather
+        guard f.left > 0 || f.right > 0 || f.top > 0 || f.bottom > 0 else { return }
+        var u = FeatherUniforms(feather: f.simd, params: SIMD4(Float(f.gamma), 0, 0, 0))
+        enc.setRenderPipelineState(featherPipeline)
+        enc.setDepthStencilState(dsOff)
+        enc.setFragmentBytes(&u, length: MemoryLayout<FeatherUniforms>.stride, index: 0)
+        drawGeometry(geometry, enc: enc)
     }
 
     /// ステンシルで多角形（凹形も可）を塗る。
@@ -259,11 +366,11 @@ final class Renderer {
 
         for s in project.surfaces {
             guard let mesh = meshes[s.id] else { continue }
-            let selected = model.selection == .surface(s.id)
+            let selected = model.highlightedSurfaceID == s.id
             if !selected && !s.visible { continue }
             b.polyline(mesh.outline, closed: true, width: (selected ? 2 : 1) * px,
                        color: selected ? selectedColor : idleColor)
-            if selected && model.editMode == .mesh {
+            if selected && model.editMode == .mesh && model.selection == .surface(s.id) {
                 for line in s.meshLines() {
                     b.polyline(line, closed: false, width: 1 * px, color: meshColor)
                 }
