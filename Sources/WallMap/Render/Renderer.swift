@@ -21,6 +21,8 @@ final class Renderer {
 
     let device: MTLDevice
     let media: MediaLibrary
+    /// Webカメラ・Syphon
+    let live: LiveInputs
     private let queue: MTLCommandQueue
     private let surfacePipeline: MTLRenderPipelineState
     private let featherPipeline: MTLRenderPipelineState
@@ -62,6 +64,7 @@ final class Renderer {
         self.device = device
         self.queue = queue
         media = MediaLibrary(device: device)
+        live = LiveInputs(device: device)
 
         let library: MTLLibrary
         do {
@@ -188,6 +191,7 @@ final class Renderer {
             passesBySurface[surface.id] = passes
         }
         media.sync(project.media, playing: model.isPlaying, active: activeMedia)
+        live.sync(clips: project.surfaces.flatMap { $0.clips.compactMap { $0 } })
 
         // 編集画面ではキャンバス部分を黒にする
         if !isOutput {
@@ -307,9 +311,15 @@ final class Renderer {
         guard pass.alpha > 0.001 else { return }
         var tex: MTLTexture?
         var fit = SIMD4<Float>(1, 1, 0, 0)
-        if clip.source == .media {
-            tex = media.texture(for: clip.mediaID)
-            let ma = project.mediaItem(clip.mediaID)?.aspect ?? media.textureAspect(for: clip.mediaID) ?? sa
+        if clip.source.usesTexture {
+            let ma: Double
+            if clip.source.isLive {
+                tex = live.texture(kind: clip.source, id: clip.liveID)
+                ma = tex.map { Double($0.width) / Double(max($0.height, 1)) } ?? sa
+            } else {
+                tex = media.texture(for: clip.mediaID)
+                ma = project.mediaItem(clip.mediaID)?.aspect ?? media.textureAspect(for: clip.mediaID) ?? sa
+            }
             let cropAspect = ma * clip.crop.w / max(clip.crop.h, 1e-6)
             let k = clip.fit.scale(mediaAspect: cropAspect, surfaceAspect: sa)
             fit = SIMD4(Float(k.x), Float(k.y), clip.fit == .contain ? 1 : 0, 0)

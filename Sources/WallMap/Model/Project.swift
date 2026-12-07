@@ -47,6 +47,10 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
     case testPattern
     case solidColor
     case media
+    /// Webカメラ（Clip.liveID はカメラの uniqueID）
+    case camera
+    /// ほかのアプリから Syphon で受け取る映像（Clip.liveID はアプリ名とサーバー名）
+    case syphon
 
     var id: String { rawValue }
 
@@ -55,6 +59,8 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
         case .testPattern: "テストパターン"
         case .solidColor: "単色"
         case .media: "動画・画像"
+        case .camera: "Webカメラ"
+        case .syphon: "Syphon"
         }
     }
 
@@ -62,7 +68,18 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .testPattern: 0
         case .solidColor: 1
-        case .media: 2
+        case .media, .camera, .syphon: 2
+        }
+    }
+
+    /// カメラや Syphon のように、ほかから届く映像か
+    var isLive: Bool { self == .camera || self == .syphon }
+
+    /// テクスチャを貼る種類か（収め方・切り抜きが効く）
+    var usesTexture: Bool {
+        switch self {
+        case .media, .camera, .syphon: true
+        case .testPattern, .solidColor: false
         }
     }
 }
@@ -337,9 +354,13 @@ struct Clip: Identifiable, Codable, Equatable {
     var fit: FitMode = .contain
     /// 素材から切り出す範囲
     var crop = CropRect()
+    /// Webカメラ・Syphon のときの入力元（LiveSource.id）
+    var liveID: String?
+    /// 入力元の表示名（つながっていないときにも名前を出すため）
+    var liveName: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, source, mediaID, color, fit, crop
+        case id, source, mediaID, color, fit, crop, liveID, liveName
     }
 
     static let placeholder = Clip()
@@ -353,6 +374,8 @@ extension Clip {
         id = try c.value(.id, default: UUID())
         source = try c.value(.source, default: .media)
         mediaID = try c.decodeIfPresent(UUID.self, forKey: .mediaID)
+        liveID = try c.decodeIfPresent(String.self, forKey: .liveID)
+        liveName = try c.decodeIfPresent(String.self, forKey: .liveName)
         color = try c.value(.color, default: .palette(0))
         fit = try c.value(.fit, default: .contain)
         crop = try c.value(.crop, default: CropRect())

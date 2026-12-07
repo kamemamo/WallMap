@@ -11,18 +11,22 @@ struct ClipGridView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // 本番中に触る操作はここにまとめる
             HStack(spacing: 10) {
                 Text("クリップ")
                     .font(.headline)
+                Button { model.isPlaying.toggle() } label: {
+                    Label(model.isPlaying ? "一時停止" : "再生", systemImage: model.isPlaying ? "pause.fill" : "play.fill")
+                        .frame(minWidth: 64, alignment: .leading)
+                }
+                .help("動画の再生 / 一時停止 (⌘R)")
+                Button { model.stopAll() } label: { Label("全部消す", systemImage: "stop.fill") }
+                    .help("すべての投影レイヤーをフェードアウトする (⌘.)")
                 Text("マスを押すと切り替え ・ 列の ▶︎ で全部一斉 ・ 左の素材をマスへドラッグ")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
-                Button { model.stopAll() } label: { Label("全部消す", systemImage: "stop.fill") }
-                    .help("すべての投影レイヤーをフェードアウトする")
-                Button { model.addSurface() } label: { Label("投影レイヤー", systemImage: "plus") }
-                    .help("投影レイヤーを追加（⌘T）")
             }
             .controlSize(.small)
             .padding(.horizontal, 10)
@@ -43,10 +47,19 @@ struct ClipGridView: View {
                             }
                         }
                     }
-                    if model.project.surfaces.isEmpty {
-                        Text("「＋ 投影レイヤー」で行を作り、素材をマスへドラッグしてください")
-                            .foregroundStyle(.secondary)
-                            .padding(8)
+                    // 行（投影レイヤー）の追加は行の下、列の追加は列の右
+                    HStack(spacing: 10) {
+                        Button { model.addSurface() } label: {
+                            Label("投影レイヤー（行）を追加", systemImage: "plus")
+                        }
+                        .controlSize(.small)
+                        .frame(width: Self.headerWidth, alignment: .leading)
+                        .help("投影レイヤーを追加（⌘T）")
+                        if model.project.surfaces.isEmpty {
+                            Text("行を作り、左の素材をマスへドラッグしてください")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .padding(8)
@@ -165,9 +178,19 @@ private struct ClipCell: View {
                     .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 3))
                     .padding(3)
             } else {
-                Image(systemName: "plus")
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // 空のマス: 押すと入れるものを選ぶメニューが出る
+                Menu {
+                    choices()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
             }
         }
         .overlay {
@@ -191,7 +214,7 @@ private struct ClipCell: View {
             handleDrop(providers)
         }
         .contextMenu { menu(clip: clip) }
-        .help(clip == nil ? "空のマス: 左の素材をドラッグするか、右クリックで選ぶ" : "押すとこの素材に切り替える")
+        .help(clip == nil ? "空のマス: ＋を押してファイルや素材を選ぶか、左の素材をドラッグ" : "押すとこの素材に切り替える")
     }
 
     private func borderColor(active: Bool, selected: Bool) -> Color {
@@ -201,18 +224,35 @@ private struct ClipCell: View {
         return Color.secondary.opacity(0.3)
     }
 
+    /// マスに入れるものの選択肢（空のマスの＋と右クリックで共用）。
     @ViewBuilder
-    private func menu(clip: Clip?) -> some View {
+    private func choices() -> some View {
+        Button("ファイルを選ぶ…") { model.importMedia(to: .cell(surfaceID, column)) }
         if !model.project.media.isEmpty {
-            Menu("素材を入れる") {
+            Section("読み込んだ素材") {
                 ForEach(model.project.media) { m in
-                    Button(m.name) { model.putMedia(m.id, surfaceID: surfaceID, column: column) }
+                    Button {
+                        model.putMedia(m.id, surfaceID: surfaceID, column: column)
+                    } label: {
+                        Label((m.name as NSString).deletingPathExtension,
+                              systemImage: m.kind == .video ? "film" : "photo")
+                    }
                 }
             }
         }
-        Button("動画・画像を読み込んで入れる…") { model.importMedia(to: .cell(surfaceID, column)) }
-        Button("テストパターンにする") { set(.testPattern) }
-        Button("単色にする") { set(.solidColor) }
+        Section("ライブ入力") {
+            LiveChoices(kind: .camera, surfaceID: surfaceID, column: column)
+            LiveChoices(kind: .syphon, surfaceID: surfaceID, column: column)
+        }
+        Section("そのほか") {
+            Button { set(.testPattern) } label: { Label("テストパターン", systemImage: "checkerboard.rectangle") }
+            Button { set(.solidColor) } label: { Label("単色", systemImage: "square.fill") }
+        }
+    }
+
+    @ViewBuilder
+    private func menu(clip: Clip?) -> some View {
+        choices()
         if clip != nil {
             Divider()
             Button("空にする", role: .destructive) { model.setClip(nil, surfaceID: surfaceID, column: column) }
@@ -268,6 +308,12 @@ private struct ClipThumbnail: View {
                     .font(.title)
                     .foregroundStyle(.white.opacity(0.7))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .camera, .syphon:
+                Image(systemName: clip.source.symbol)
+                    .font(.title)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(.sRGB, red: 0.10, green: 0.16, blue: 0.24))
             case .media:
                 if let item = model.project.mediaItem(clip.mediaID) {
                     if let image = model.thumbnails.images[item.id] {
@@ -295,5 +341,40 @@ private struct ClipThumbnail: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
+    }
+}
+
+/// Webカメラ・Syphon の入力を選ぶ小メニュー（マスの＋・右クリック・インスペクタで共用）。
+struct LiveChoices: View {
+    @Environment(AppModel.self) private var model
+    let kind: SourceKind
+    let surfaceID: UUID
+    let column: Int
+
+    var body: some View {
+        let list = model.liveSources(kind)
+        Menu {
+            if list.isEmpty {
+                Text(kind == .camera ? "カメラが見つかりません" : "Syphon で映像を出しているアプリがありません")
+            }
+            ForEach(list) { source in
+                Button(source.name) { model.putLive(source, surfaceID: surfaceID, column: column) }
+            }
+        } label: {
+            Label(kind.label, systemImage: kind.symbol)
+        }
+    }
+}
+
+extension SourceKind {
+    /// 一覧やマスに出す記号
+    var symbol: String {
+        switch self {
+        case .testPattern: "checkerboard.rectangle"
+        case .solidColor: "square.fill"
+        case .media: "film"
+        case .camera: "web.camera"
+        case .syphon: "point.3.connected.trianglepath.dotted"
+        }
     }
 }

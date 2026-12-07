@@ -11,6 +11,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
+
+    /// Finder で .wallmap をダブルクリックしたり、アイコンへドロップしたりしたとき。
+    /// 起動直後は編集画面がまだ無いので、用意できるまで取っておく。
+    static var openHandler: ((URL) -> Void)? {
+        didSet {
+            guard let openHandler else { return }
+            pendingURLs.forEach(openHandler)
+            pendingURLs = []
+        }
+    }
+    private static var pendingURLs: [URL] = []
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.last(where: { $0.pathExtension.lowercased() == "wallmap" }) ?? urls.last else { return }
+        if let handler = Self.openHandler { handler(url) } else { Self.pendingURLs = [url] }
+    }
 }
 
 @main
@@ -87,6 +103,8 @@ struct WallMapApp: App {
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                     .disabled(model.outputStatus == nil)
                 Divider()
+                Button("プロジェクターとキャンバスの設定…") { model.showProjectSettings() }
+                    .keyboardShortcut(",", modifiers: [.command, .shift])
                 Button(model.showGuidesOnOutput ? "出力のガイドを隠す" : "出力にガイドを表示") {
                     model.showGuidesOnOutput.toggle()
                 }

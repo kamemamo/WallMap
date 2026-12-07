@@ -5,12 +5,68 @@ struct InspectorView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        switch model.selection {
-        case .surface(let id): SurfaceInspector(id: id).id(id)
-        case .mask(let id): MaskInspector(id: id).id(id)
-        case .clip(let id, let column): ClipInspector(surfaceID: id, column: column).id("\(id)-\(column)")
-        case nil: ProjectInspector()
+        @Bindable var model = model
+        VStack(spacing: 0) {
+            Picker("表示する設定", selection: $model.inspectorPage) {
+                Text(selectionTitle).tag(InspectorPage.selection)
+                Text("プロジェクト").tag(InspectorPage.project)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .help("選んでいるものの設定 / キャンバスとプロジェクターの設定")
+            Divider()
+
+            switch model.inspectorPage {
+            case .project:
+                ProjectInspector()
+            case .selection:
+                switch model.selection {
+                case .surface(let id): SurfaceInspector(id: id).id(id)
+                case .mask(let id): MaskInspector(id: id).id(id)
+                case .clip(let id, let column): ClipInspector(surfaceID: id, column: column).id("\(id)-\(column)")
+                case nil: NothingSelected()
+                }
+            }
         }
+    }
+
+    private var selectionTitle: String {
+        switch model.selection {
+        case .surface: "投影レイヤー"
+        case .mask: "マスク"
+        case .clip: "マス"
+        case nil: "選択中"
+        }
+    }
+}
+
+/// 何も選んでいないときの案内。
+private struct NothingSelected: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Form {
+            Section {
+                Text("投影レイヤー・マスク・グリッドのマスを選ぶと、ここに設定が出ます。")
+                    .foregroundStyle(.secondary)
+                Button("キャンバスとプロジェクターの設定を開く") { model.showProjectSettings() }
+            }
+            Section("はじめかた") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("1. 「プロジェクト」タブでプロジェクターの台数と解像度を決める")
+                    Text("2. ツールバーの「出力」でプロジェクターへ映す")
+                    Text("3. 「出力にガイド」をオンにして、投影レイヤーの四隅を壁や物体に合わせる（曲面はメッシュで）")
+                    Text("4. 素材を読み込み、左の一覧から下のグリッドのマスへドラッグして並べる（行が投影レイヤー、横が切り替える素材）")
+                    Text("5. はみ出す所はマスクで黒く隠す")
+                    Text("6. 本番前に「出力にガイド」をオフにし、マスや列の ▶︎ で切り替える")
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 
@@ -116,9 +172,9 @@ private struct SurfaceInspector: View {
                 SliderRow("下", value: s.feather.bottom, in: 0...0.5)
                 SliderRow("ガンマ", value: s.feather.gamma, in: 1...3)
             } header: {
-                Text("エッジブレンド")
+                Text("縁のぼかし")
             } footer: {
-                Text("プロジェクターの重なる側の縁をなだらかに暗くします。重なり部分が明るすぎる・暗すぎるときはガンマを調整").font(.caption).foregroundStyle(.secondary)
+                Text("この投影レイヤーの縁をなだらかに暗くします。プロジェクターを横に並べたときの重なり（のりしろ）は、「プロジェクト」タブの「プロジェクター」で設定します").font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -181,6 +237,12 @@ private struct ClipInspector: View {
                             Text("未選択").tag(UUID?.none)
                             ForEach(model.project.media) { m in Text(m.name).tag(UUID?.some(m.id)) }
                         }
+                    }
+                    if clip.source.isLive {
+                        LabeledContent("入力", value: model.title(of: clip))
+                        LiveChoices(kind: clip.source, surfaceID: surfaceID, column: column)
+                    }
+                    if clip.source.usesTexture {
                         Picker("収め方", selection: c.fit) {
                             ForEach(FitMode.allCases) { Text($0.label).tag($0) }
                         }
@@ -205,11 +267,13 @@ private struct ClipInspector: View {
                     Button("単色を入れる") {
                         model.setClip(Clip(source: .solidColor), surfaceID: surfaceID, column: column)
                     }
+                    LiveChoices(kind: .camera, surfaceID: surfaceID, column: column)
+                    LiveChoices(kind: .syphon, surfaceID: surfaceID, column: column)
                 }
                 Button("動画・画像を読み込んで入れる…") { model.importMedia(to: .cell(surfaceID, column)) }
             }
 
-            if exists && clip.source == .media {
+            if exists && clip.source.usesTexture {
                 Section {
                     SliderRow("左", value: c.crop.x, in: 0...1)
                     SliderRow("上", value: c.crop.y, in: 0...1)
@@ -397,18 +461,6 @@ private struct ProjectInspector: View {
             } footer: {
                 Text("プロジェクターの解像度に合わせてください。出力先と比率が違うと上下か左右に黒帯が出ます").font(.caption).foregroundStyle(.secondary)
             }
-            }
-
-            Section("はじめかた") {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("1. ツールバーの「出力」でプロジェクターを選ぶ")
-                    Text("2. 「出力にガイド」をオンにして、投影レイヤーの四隅を壁や物体に合わせる（曲面はメッシュモードで）")
-                    Text("3. 素材を読み込み（⌘I）、左の一覧から下のグリッドのマスへドラッグして並べる（行が投影レイヤー、横が切り替える素材）")
-                    Text("4. はみ出す所はマスクで黒く隠す")
-                    Text("5. 本番前に「出力にガイド」をオフにし、マスや列の ▶︎ で切り替える")
-                }
-                .font(.callout)
-                .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

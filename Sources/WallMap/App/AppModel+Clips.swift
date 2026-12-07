@@ -27,6 +27,10 @@ extension AppModel {
             return (item.name as NSString).deletingPathExtension
         case .testPattern: return "テストパターン"
         case .solidColor: return "単色"
+        case .camera, .syphon:
+            guard let id = clip.liveID else { return "（\(clip.source.label)：未選択）" }
+            let now = liveSources(clip.source).first { $0.id == id }?.name
+            return now ?? "\(clip.liveName ?? clip.source.label)（未接続）"
         }
     }
 
@@ -101,6 +105,21 @@ extension AppModel {
     }
 
     /// 登録済みの素材をマスに入れて出す。
+    func liveSources(_ kind: SourceKind) -> [LiveSource] {
+        kind == .camera ? cameras : syphonServers
+    }
+
+    /// Webカメラや Syphon の入力をマスに入れて、そのマスに切り替える。
+    func putLive(_ source: LiveSource, surfaceID: UUID, column: Int) {
+        var clip = surface(surfaceID)?.clip(at: column) ?? Clip()
+        clip.source = source.kind
+        clip.liveID = source.id
+        clip.liveName = source.name
+        setClip(clip, surfaceID: surfaceID, column: column)
+        selection = .clip(surfaceID, column)
+        trigger(surfaceID, column: column)
+    }
+
     func putMedia(_ mediaID: UUID, surfaceID: UUID, column: Int) {
         guard project.mediaItem(mediaID) != nil else { return }
         var clip = surface(surfaceID)?.clip(at: column) ?? Clip()

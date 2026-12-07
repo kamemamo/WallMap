@@ -51,11 +51,28 @@ struct EditorView: View {
     }
 }
 
+/// ツールバー。左から「作る」「合わせる」「出す」の順に、使う場面ごとにまとめる。
+/// 本番中に触る再生・全部消すは、下のクリップグリッドの上にある。
 private struct EditorToolbar: ToolbarContent {
     @Environment(AppModel.self) private var model
 
     var body: some ToolbarContent {
         @Bindable var model = model
+
+        // 作る
+        ToolbarItemGroup(placement: .navigation) {
+            Button { model.addSurface() } label: { Label("投影レイヤー", systemImage: "plus.rectangle") }
+                .labelStyle(.titleAndIcon)
+                .help("投影レイヤーを追加 (⌘T)")
+            Button { model.addMask() } label: { Label("マスク", systemImage: "rectangle.dashed") }
+                .labelStyle(.titleAndIcon)
+                .help("マスクを追加 (⇧⌘M)")
+            Button { model.importMedia() } label: { Label("素材", systemImage: "photo.badge.plus") }
+                .labelStyle(.titleAndIcon)
+                .help("動画・画像を素材の一覧に読み込む (⌘I)。グリッドのマスへはドラッグで入れます")
+        }
+
+        // 合わせる
         ToolbarItemGroup(placement: .principal) {
             Picker("編集モード", selection: $model.editMode) {
                 ForEach(EditMode.allCases) { Text($0.label).tag($0) }
@@ -65,40 +82,39 @@ private struct EditorToolbar: ToolbarContent {
             Toggle(isOn: $model.snapEnabled) {
                 Label("スナップ", systemImage: "dot.squareshape.split.2x2")
             }
+            .labelStyle(.titleAndIcon)
             .help("ドラッグ中に、ほかの投影レイヤーやマスク・キャンバスの角や辺へ吸い付く (⌘;)。⌘ を押しながらドラッグすると一時的に吸い付かない")
-        }
-        ToolbarItemGroup {
-            Button { model.addSurface() } label: { Label("投影レイヤーを追加", systemImage: "plus.rectangle") }
-                .help("投影レイヤーを追加 (⌘T)")
-            Button { model.addMask() } label: { Label("マスクを追加", systemImage: "rectangle.dashed") }
-                .help("マスクを追加 (⇧⌘M)")
-            Button { model.importMedia() } label: { Label("素材を読み込む", systemImage: "photo.badge.plus") }
-                .help("動画・画像を素材の一覧に読み込む (⌘I)。グリッドのマスへはドラッグで入れます")
             Toggle(isOn: $model.showTestPattern) {
                 Label("テストパターン", systemImage: "checkerboard.rectangle")
             }
+            .labelStyle(.titleAndIcon)
             .help("すべての投影レイヤーにテストパターンを出す（位置合わせ用, ⇧⌘T）")
-            Button { model.isPlaying.toggle() } label: {
-                Label(model.isPlaying ? "一時停止" : "再生", systemImage: model.isPlaying ? "pause.fill" : "play.fill")
-            }
-            .help("動画の再生 / 一時停止 (⌘R)")
+        }
 
+        // 出す
+        ToolbarItemGroup(placement: .primaryAction) {
             Menu {
                 OutputMenuItems()
                 Divider()
                 Button("出力を閉じる") { model.closeOutput() }
                     .disabled(model.outputStatus == nil)
+                Divider()
+                Button("プロジェクターとキャンバスの設定…") { model.showProjectSettings() }
             } label: {
                 Label(model.outputStatus.map { "出力: \($0)" } ?? "出力", systemImage: "videoprojector")
             }
+            .labelStyle(.titleAndIcon)
             .help("出力先を選ぶ")
 
             Toggle(isOn: $model.showGuidesOnOutput) {
                 Label("出力にガイド", systemImage: "squareshape.split.2x2.dotted")
             }
+            .labelStyle(.titleAndIcon)
             .help("出力にもガイドを表示し、出力側でも操作できるようにする (⌘G)。本番中は切っておくと誤操作を防げます")
 
             Button { model.showInspector.toggle() } label: { Label("インスペクタ", systemImage: "sidebar.right") }
+                .labelStyle(.iconOnly)
+                .help("右の設定欄を出す / 隠す")
         }
     }
 }

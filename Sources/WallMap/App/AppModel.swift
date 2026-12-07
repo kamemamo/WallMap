@@ -52,6 +52,13 @@ extension UTType {
     static let wallMapProject = UTType(filenameExtension: "wallmap", conformingTo: .json) ?? .json
 }
 
+enum InspectorPage: Hashable {
+    /// 選んでいる投影レイヤー・マスク・マスの設定
+    case selection
+    /// キャンバスとプロジェクターの設定
+    case project
+}
+
 @Observable
 @MainActor
 final class AppModel {
@@ -59,6 +66,8 @@ final class AppModel {
     var selectedPoint: Int?
     var showGuidesOnOutput = true
     var showInspector = true
+    /// インスペクタに出すページ（選んでいるものの設定か、プロジェクト全体の設定か）
+    var inspectorPage: InspectorPage = .selection
     var isPlaying = true
     var projectURL: URL?
     var screens: [ScreenInfo] = []
@@ -75,6 +84,9 @@ final class AppModel {
     }
     /// いま吸い付いている場所（ドラッグ中だけ。ガイドに印を出す）
     var snapMarker: P2?
+    /// つながっている Webカメラと、いま出ている Syphon のサーバー
+    var cameras: [LiveSource] = []
+    var syphonServers: [LiveSource] = []
 
     private var currentSelection: Selection?
     private var currentMode: EditMode = .corners
@@ -82,9 +94,19 @@ final class AppModel {
     var selection: Selection? {
         get { currentSelection }
         set {
-            if newValue != currentSelection { selectedPoint = nil }
+            if newValue != currentSelection {
+                selectedPoint = nil
+                // 何かを選んだら、その設定を見せる
+                if newValue != nil { inspectorPage = .selection }
+            }
             currentSelection = newValue
         }
+    }
+
+    /// インスペクタでキャンバスとプロジェクターの設定を開く。
+    func showProjectSettings() {
+        showInspector = true
+        inspectorPage = .project
     }
 
     var editMode: EditMode {
@@ -113,6 +135,15 @@ final class AppModel {
         }
         output = OutputController(model: self)
         refreshScreens()
+        cameras = renderer.live.cameras
+        syphonServers = renderer.live.syphonServers
+        renderer.live.onSourcesChanged = { [weak self] in
+            guard let self else { return }
+            cameras = renderer.live.cameras
+            syphonServers = renderer.live.syphonServers
+        }
+        renderer.live.onProblem = { [weak self] in self?.alertMessage = $0 }
+        AppDelegate.openHandler = { [weak self] in self?.open($0) }
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -651,6 +682,11 @@ final class AppModel {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.wallMapProject, .json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        open(url)
+    }
+
+    /// プロジェクトファイルを開く（Finder でダブルクリックしたときもここに来る）。
+    func open(_ url: URL) {
         do {
             let data = try Data(contentsOf: url)
             var p = try JSONDecoder().decode(Project.self, from: data)

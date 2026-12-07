@@ -9,9 +9,11 @@ BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 
 APP="build/WallMap.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN_DIR/WallMap" "$APP/Contents/MacOS/WallMap"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"   # 作り直すときは scripts/make-icon.sh
+mkdir -p "$APP/Contents/Frameworks"
+ditto "Frameworks/Syphon.xcframework/macos-arm64_x86_64/Syphon.framework" "$APP/Contents/Frameworks/Syphon.framework"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -30,6 +32,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSCameraUsageDescription</key><string>Webカメラの映像を投影レイヤーに映すために使います。</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -42,5 +45,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+codesign --force --sign - "$APP/Contents/Frameworks/Syphon.framework" >/dev/null 2>&1 || true
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true
 echo "作成しました: $APP"
