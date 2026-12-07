@@ -65,3 +65,7 @@ Syphon は公式のフレームワークを `Frameworks/Syphon.xcframework` に�
 
 - MIDI・OSC・キーボードでの切り替え、音に反応する演出
 - 縦方向の並べ方・プロジェクターごとの色合わせ、NDI 入力
+
+## ライセンス
+
+MIT ライセンスです（`LICENSE`）。同梱の Syphon フレームワークは Syphon のライセンスに従います（`Frameworks/Syphon-License.txt`）。
