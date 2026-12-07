@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import simd
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -68,6 +69,12 @@ final class AppModel {
     var showTestPattern = false
     /// 投影レイヤーごとの再生状態（本番中の操作なので取り消しの対象にしない）
     var playback: [UUID: LayerPlayback] = [:]
+    /// ドラッグ中に、ほかの投影レイヤー・マスク・キャンバスの角や辺へ吸い付かせる
+    var snapEnabled = UserDefaults.standard.object(forKey: "snapEnabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(snapEnabled, forKey: "snapEnabled") }
+    }
+    /// いま吸い付いている場所（ドラッグ中だけ。ガイドに印を出す）
+    var snapMarker: P2?
 
     private var currentSelection: Selection?
     private var currentMode: EditMode = .corners
@@ -280,6 +287,66 @@ final class AppModel {
     /// 四隅を動かす前に、映す中身の比率を今の形で決めておく（動かしても中身の比率は変えない）。
     private func lockAspect(_ si: Int) {
         project.surfaces[si].lockContentAspect(canvasWidth: project.canvasWidth, canvasHeight: project.canvasHeight)
+    }
+
+    /// キャンバスと、すべての投影レイヤー・マスクの点が入る範囲（キャンバス座標）。
+    /// 編集画面はこの範囲が見えるように引いて表示する。遠すぎる点までは追わない。
+    func contentBounds() -> CGRect {
+        var minP = P2(0, 0), maxP = P2(1, 1)
+        func add(_ p: P2) {
+            minP = simd_min(minP, p)
+            maxP = simd_max(maxP, p)
+        }
+        for s in project.surfaces {
+            s.corners.forEach(add)
+            renderer.cachedMesh(for: s).outline.forEach(add)
+            let h = s.homography
+            s.mesh.points.forEach { add(h.apply($0)) }
+        }
+        for m in project.masks { m.points.forEach(add) }
+        minP = simd_max(minP, P2(-2, -2))
+        maxP = simd_min(maxP, P2(3, 3))
+        return CGRect(x: minP.x, y: minP.y, width: maxP.x - minP.x, height: maxP.y - minP.y)
+    }
+
+    // MARK: - スナップ
+
+    /// ドラッグで動く点のいまの位置（キャンバス座標）。
+    func dragPoints(_ target: DragTarget) -> [P2] {
+        switch target {
+        case .surfaceCorner(let id, let i):
+            guard let s = surface(id), i < s.corners.count else { return [] }
+            return [s.corners[i]]
+        case .meshPoint(let id, let i):
+            guard let s = surface(id), i < s.mesh.points.count else { return [] }
+            return [s.homography.apply(s.mesh.points[i])]
+        case .maskPoint(let id, let i):
+            guard let mi = maskIndex(id), i < project.masks[mi].points.count else { return [] }
+            return [project.masks[mi].points[i]]
+        case .moveSurface(let id):
+            return surface(id)?.corners ?? []
+        case .moveMask(let id):
+            guard let mi = maskIndex(id) else { return [] }
+            return project.masks[mi].points
+        }
+    }
+
+    /// 吸い付き先。動かしているもの自身は除く。
+    func snapTargets(excluding target: DragTarget) -> SnapTargets {
+        let own: UUID
+        switch target {
+        case .surfaceCorner(let id, _), .meshPoint(let id, _), .moveSurface(let id),
+             .maskPoint(let id, _), .moveMask(let id):
+            own = id
+        }
+        var t = SnapTargets.canvas()
+        for s in project.surfaces where s.visible && s.id != own {
+            t.addPolygon(renderer.cachedMesh(for: s).outline, corners: s.corners)
+        }
+        for m in project.masks where m.visible && m.id != own {
+            t.addPolygon(m.points, corners: m.points)
+        }
+        return t
     }
 
     /// 選択中の点（なければ項目全体）をキャンバスのピクセル単位で動かす。

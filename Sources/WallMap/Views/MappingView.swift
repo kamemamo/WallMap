@@ -7,12 +7,20 @@ final class MappingView: MTKView, MTKViewDelegate {
     static let editorMargin: CGFloat = 28
     /// ハンドルをつかめる距離（ポイント）
     static let grabRadius = 10.0
+    /// 吸い付く距離（ポイント）
+    static let snapRadius = 8.0
 
     private let model: AppModel
     let isOutput: Bool
-    private var drag: DragTarget?
+    private var drag: DragTarget? {
+        didSet { if drag != oldValue { startDrag() } }
+    }
     private var lastPoint = P2.zero
     private var undoPending = false
+    /// ドラッグを始めたときの点の位置と、マウスで動かした量（吸い付きの前）
+    private var dragOrigin: [P2] = []
+    private var dragTotal = P2.zero
+    private var snapTargets = SnapTargets()
 
     init(model: AppModel, isOutput: Bool) {
         self.model = model
@@ -34,8 +42,25 @@ final class MappingView: MTKView, MTKViewDelegate {
 
     private var margin: CGFloat { isOutput ? 0 : Self.editorMargin }
 
+    /// 編集画面に見せる範囲（キャンバス座標）。キャンバスからはみ出た点があれば広がる。
+    /// ドラッグ中は動かさない（つかんでいる点が逃げないように）。
+    private var viewBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+
     private var canvasRectInPoints: CGRect {
-        canvasRect(in: bounds.size, aspect: model.project.aspect, margin: margin)
+        canvasRect(in: bounds.size, aspect: model.project.aspect, margin: margin, showing: viewBounds)
+    }
+
+    /// 見せる範囲を、すべての点が入る範囲へ少しずつ近づける。
+    private func updateViewBounds() {
+        guard !isOutput else { return }
+        guard drag == nil else { return }
+        let target = model.contentBounds()
+        let k = 0.25
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { abs(a - b) < 0.0005 ? b : a + (b - a) * k }
+        viewBounds = CGRect(
+            x: mix(viewBounds.minX, target.minX), y: mix(viewBounds.minY, target.minY),
+            width: mix(viewBounds.width, target.width), height: mix(viewBounds.height, target.height)
+        )
     }
 
     // MARK: - 描画
@@ -43,9 +68,11 @@ final class MappingView: MTKView, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
+        updateViewBounds()
         let scale = bounds.width > 0 ? drawableSize.width / bounds.width : 1
-        model.renderer.draw(in: self, model: model, isOutput: isOutput,
-                            margin: margin * scale, pointScale: scale)
+        let rect = canvasRect(in: drawableSize, aspect: model.project.aspect, margin: margin * scale,
+                              showing: viewBounds)
+        model.renderer.draw(in: self, model: model, isOutput: isOutput, canvas: rect, pointScale: scale)
     }
 
     // MARK: - 座標
@@ -110,6 +137,17 @@ final class MappingView: MTKView, MTKViewDelegate {
         model.selection = nil
     }
 
+    private func startDrag() {
+        dragTotal = .zero
+        model.snapMarker = nil
+        guard let drag else {
+            dragOrigin = []
+            return
+        }
+        dragOrigin = model.dragPoints(drag)
+        snapTargets = model.snapTargets(excluding: drag)
+    }
+
     override func mouseDragged(with event: NSEvent) {
         guard let drag else { return }
         let p = canvasPoint(event)
@@ -121,11 +159,30 @@ final class MappingView: MTKView, MTKViewDelegate {
             model.pushUndo()
             undoPending = false
         }
-        model.move(drag, by: d)
+        dragTotal += d
+
+        // マウスで動かした位置から、近くの角や辺へ吸い付かせる（⌘ を押している間は吸い付かない）
+        var offset = dragTotal
+        model.snapMarker = nil
+        if model.snapEnabled, !event.modifierFlags.contains(.command), !dragOrigin.isEmpty {
+            let r = canvasRectInPoints
+            let moved = dragOrigin.map { $0 + dragTotal }
+            if let snap = Snapper.snap(moved, to: snapTargets, scale: P2(r.width, r.height),
+                                       threshold: Self.snapRadius) {
+                offset += snap.offset
+                model.snapMarker = snap.marker
+            }
+        }
+        guard let current = model.dragPoints(drag).first, let origin = dragOrigin.first else {
+            model.move(drag, by: d)
+            return
+        }
+        model.move(drag, by: origin + offset - current)
     }
 
     override func mouseUp(with event: NSEvent) {
         drag = nil
+        model.snapMarker = nil
     }
 
     // MARK: - キー

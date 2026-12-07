@@ -71,6 +71,10 @@ struct WallMapApp: App {
                     .keyboardShortcut("1")
                 Button("メッシュモード") { model.editMode = .mesh }
                     .keyboardShortcut("2")
+                Toggle("スナップ（角や辺に吸い付く）", isOn: Binding(
+                    get: { model.snapEnabled }, set: { model.snapEnabled = $0 }
+                ))
+                .keyboardShortcut(";")
                 Divider()
                 Button(model.isPlaying ? "動画を一時停止" : "動画を再生") { model.isPlaying.toggle() }
                     .keyboardShortcut("r")

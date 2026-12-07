@@ -156,3 +156,16 @@ private func close(_ a: P2, _ b: P2, _ eps: Double = 1e-9) -> Bool {
     #expect(px[2] < 25)                // B
     #expect(px[3] == 255)              // A
 }
+
+@Test func canvasRectShowsOutsidePoints() {
+    let size = CGSize(width: 2000, height: 1000)
+    // キャンバスの右に 0.5 はみ出した範囲まで見せる
+    let r = canvasRect(in: size, aspect: 2, margin: 0, showing: CGRect(x: 0, y: 0, width: 1.5, height: 1))
+    #expect(abs(r.width - 2000 / 1.5) < 1e-6)
+    #expect(abs(r.height - r.width / 2) < 1e-6)
+    // はみ出た所の右端が画面の右端に来る
+    #expect(abs(r.minX + r.width * 1.5 - 2000) < 1e-6)
+    // 範囲がキャンバスだけなら今まで通り
+    #expect(canvasRect(in: size, aspect: 2, margin: 10, showing: CGRect(x: 0, y: 0, width: 1, height: 1))
+            == canvasRect(in: size, aspect: 2, margin: 10))
+}

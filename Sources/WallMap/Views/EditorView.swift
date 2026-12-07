@@ -57,6 +57,10 @@ private struct EditorToolbar: ToolbarContent {
             }
             .pickerStyle(.segmented)
             .help("四隅: 台形補正 (⌘1) / メッシュ: 曲面に合わせる細かい変形 (⌘2)")
+            Toggle(isOn: $model.snapEnabled) {
+                Label("スナップ", systemImage: "dot.squareshape.split.2x2")
+            }
+            .help("ドラッグ中に、ほかの投影レイヤーやマスク・キャンバスの角や辺へ吸い付く (⌘;)。⌘ を押しながらドラッグすると一時的に吸い付かない")
         }
         ToolbarItemGroup {
             Button { model.addSurface() } label: { Label("投影レイヤーを追加", systemImage: "plus.rectangle") }
@@ -127,7 +131,7 @@ private struct HintBar: View {
         switch model.selection {
         case .surface:
             model.editMode == .corners
-                ? "四隅をドラッグで台形補正 ・ 中をドラッグで移動 ・ Shift で微調整 ・ 矢印キーで 1px（Shift 10px / Option 0.1px）・ Tab で次の点"
+                ? "四隅をドラッグで台形補正 ・ 中をドラッグで移動 ・ Shift で微調整 ・ ⌘ で吸い付きなし ・ 矢印キーで 1px（Shift 10px / Option 0.1px）・ Tab で次の点"
                 : "メッシュの点をドラッグで変形 ・ 点の数はインスペクタで変更 ・ 矢印キーで 1px ・ Tab で次の点"
         case .mask:
             "点をドラッグ ・ 辺をダブルクリックで点を追加 ・ 点を選んで Delete で削除"

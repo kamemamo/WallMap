@@ -16,11 +16,17 @@ enum Shaders {
     struct SurfaceUniforms { float4 color; float4 params; float4 crop; float4 fit; };
     struct FeatherUniforms { float4 feather; float4 params; };
 
+    // view: キャンバス座標 → 描画先全体（0〜1）への変換。xy が倍率、zw がずれ
+    static float4 toClip(float2 p, float4 view) {
+        float2 q = p * view.xy + view.zw;
+        return float4(q.x * 2.0 - 1.0, 1.0 - q.y * 2.0, 0.0, 1.0);
+    }
+
     vertex SurfaceOut surface_vertex(uint vid [[vertex_id]],
-                                     const device SurfaceVertex* verts [[buffer(0)]]) {
+                                     const device SurfaceVertex* verts [[buffer(0)]],
+                                     constant float4& view [[buffer(1)]]) {
         SurfaceOut o;
-        float2 p = verts[vid].position;
-        o.position = float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+        o.position = toClip(verts[vid].position, view);
         o.uv = verts[vid].uv;
         o.local = verts[vid].local;
         return o;
@@ -107,10 +113,10 @@ enum Shaders {
     struct OverlayOut { float4 position [[position]]; float4 color; };
 
     vertex OverlayOut overlay_vertex(uint vid [[vertex_id]],
-                                     const device OverlayVertex* verts [[buffer(0)]]) {
+                                     const device OverlayVertex* verts [[buffer(0)]],
+                                     constant float4& view [[buffer(1)]]) {
         OverlayOut o;
-        float2 p = verts[vid].position.xy;
-        o.position = float4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+        o.position = toClip(verts[vid].position.xy, view);
         o.color = verts[vid].color;
         return o;
     }

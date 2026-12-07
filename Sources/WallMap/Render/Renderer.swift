@@ -139,9 +139,9 @@ final class Renderer {
     // MARK: - 描画
 
     /// - Parameters:
-    ///   - margin: キャンバスの周りの余白（ピクセル）。
+    ///   - rect: 描画先の中でのキャンバスの位置（ピクセル）。編集画面ではキャンバスの外も見えるよう小さくなる。
     ///   - pointScale: 1ポイントあたりのピクセル数。
-    func draw(in view: MTKView, model: AppModel, isOutput: Bool, margin: CGFloat, pointScale: CGFloat) {
+    func draw(in view: MTKView, model: AppModel, isOutput: Bool, canvas rect: CGRect, pointScale: CGFloat) {
         guard let rpd = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
               let cb = queue.makeCommandBuffer() else { return }
@@ -156,10 +156,21 @@ final class Renderer {
         guard let enc = cb.makeRenderCommandEncoder(descriptor: rpd) else { return }
 
         let project = model.project
-        let rect = canvasRect(in: view.drawableSize, aspect: project.aspect, margin: margin)
-        enc.setViewport(MTLViewport(
-            originX: rect.minX, originY: rect.minY, width: rect.width, height: rect.height, znear: 0, zfar: 1
-        ))
+        let size = view.drawableSize
+        enc.setViewport(MTLViewport(originX: 0, originY: 0, width: size.width, height: size.height, znear: 0, zfar: 1))
+        // キャンバス座標 → 描画先全体（0〜1）
+        var viewTransform = SIMD4<Float>(
+            Float(rect.width / size.width), Float(rect.height / size.height),
+            Float(rect.minX / size.width), Float(rect.minY / size.height)
+        )
+        enc.setVertexBytes(&viewTransform, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
+        // 素材とマスクはキャンバスの中だけに描く（外は出力されないので）
+        let fullScissor = MTLScissorRect(x: 0, y: 0, width: Int(size.width), height: Int(size.height))
+        let x0 = max(0, min(Int(rect.minX.rounded()), Int(size.width)))
+        let y0 = max(0, min(Int(rect.minY.rounded()), Int(size.height)))
+        let x1 = max(x0, min(Int(rect.maxX.rounded()), Int(size.width)))
+        let y1 = max(y0, min(Int(rect.maxY.rounded()), Int(size.height)))
+        enc.setScissorRect(MTLScissorRect(x: x0, y: y0, width: max(x1 - x0, 1), height: max(y1 - y0, 1)))
 
         let now = CACurrentMediaTime()
         let time = Float(now - startTime)
@@ -211,7 +222,8 @@ final class Renderer {
             drawMask(mask, enc: enc)
         }
 
-        // ガイド
+        // ガイド（キャンバスの外にはみ出た点も見えるように描く）
+        enc.setScissorRect(fullScissor)
         if !isOutput || model.showGuidesOnOutput {
             let overlay = buildGuides(model: model, meshes: meshes, pixelSize: rect.size,
                                       pointScale: pointScale, isOutput: isOutput)
@@ -381,6 +393,19 @@ final class Renderer {
             if !selected && !m.visible { continue }
             b.polyline(m.points, closed: true, width: (selected ? 2 : 1) * px,
                        color: selected ? maskColor : maskColor * SIMD4(1, 1, 1, 0.5))
+        }
+
+        // 吸い付いている場所の印
+        if let m = model.snapMarker {
+            let w = Double(pixelSize.width), h = Double(pixelSize.height)
+            let r = P2(9 * px / w, 9 * px / h)
+            let color = SIMD4<Float>(1.0, 0.25, 0.85, 1)
+            b.line(m - P2(r.x, 0), m + P2(r.x, 0), width: 1.5 * px, color: color)
+            b.line(m - P2(0, r.y), m + P2(0, r.y), width: 1.5 * px, color: color)
+            b.polyline((0..<16).map { k in
+                let a = Double(k) / 16 * 2 * .pi
+                return m + P2(cos(a) * r.x * 0.7, sin(a) * r.y * 0.7)
+            }, closed: true, width: 1.5 * px, color: color)
         }
 
         // 選択中の項目のハンドル

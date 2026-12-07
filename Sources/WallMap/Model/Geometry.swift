@@ -78,14 +78,19 @@ func catmullRom(_ p0: P2, _ p1: P2, _ p2: P2, _ p3: P2, _ t: Double) -> P2 {
 
 /// 描画先の大きさに、指定アスペクト比のキャンバスを中央に収めた矩形（左上原点）。
 func canvasRect(in size: CGSize, aspect: Double, margin: CGFloat = 0) -> CGRect {
+    canvasRect(in: size, aspect: aspect, margin: margin, showing: CGRect(x: 0, y: 0, width: 1, height: 1))
+}
+
+/// bounds（キャンバス座標。キャンバスの外も含められる）が全部見えるように置いたときの、キャンバスの矩形。
+func canvasRect(in size: CGSize, aspect: Double, margin: CGFloat, showing bounds: CGRect) -> CGRect {
     let avail = CGSize(width: max(size.width - margin * 2, 1), height: max(size.height - margin * 2, 1))
-    var w = avail.width
-    var h = w / aspect
-    if h > avail.height {
-        h = avail.height
-        w = h * aspect
-    }
-    return CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h)
+    let bw = max(bounds.width, 1e-6), bh = max(bounds.height, 1e-6)
+    // キャンバスの幅 w（高さは w / aspect）
+    let w = min(avail.width / bw, avail.height * aspect / bh)
+    let h = w / aspect
+    let x = (size.width - bw * w) / 2 - bounds.minX * w
+    let y = (size.height - bh * h) / 2 - bounds.minY * h
+    return CGRect(x: x, y: y, width: w, height: h)
 }
 
 /// 点が多角形の内側にあるか（偶奇規則）。
