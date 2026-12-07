@@ -195,3 +195,16 @@ import Testing
     let expected = p.surfaces[0].pixelAspect(canvasWidth: p.canvasWidth, canvasHeight: p.canvasHeight)
     #expect(abs((back.surfaces[0].contentAspect ?? 0) - expected) < 1e-9)
 }
+
+@MainActor @Test func hiddenSurfaceIsPickableOnlyWhenSelected() {
+    let model = AppModel()
+    let id = model.project.surfaces[0].id
+    let inside = model.project.surfaces[0].corners.reduce(P2.zero, +) / 4
+    model.toggleVisible(.surface(id))
+    model.selection = nil
+    #expect(model.hitTest(inside) == nil)                // 隠したものはクリックで選べない
+    model.selection = .clip(id, 0)                       // グリッドのマスで選んでいれば
+    #expect(model.hitTest(inside) == .surface(id))       // 隠していても選べる
+    #expect(model.handles(for: .clip(id, 0)).count == 4) // マスを選んでいても四隅をつかめる
+    #expect(model.handleTarget(.clip(id, 0), 2) == .surfaceCorner(id, 2))
+}

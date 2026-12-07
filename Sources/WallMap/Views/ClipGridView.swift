@@ -271,9 +271,14 @@ private struct ClipThumbnail: View {
             case .media:
                 if let item = model.project.mediaItem(clip.mediaID) {
                     if let image = model.thumbnails.images[item.id] {
-                        Image(nsImage: image)
-                            .resizable()
-                            .scaledToFill()
+                        // 埋める表示の画像は自分の大きさを枠より大きく申告するので、
+                        // 枠の大きさの透明な面に重ねて切り抜く（マスからはみ出さないように）
+                        Color.clear.overlay {
+                            Image(nsImage: image)
+                                .resizable()
+                                .scaledToFill()
+                        }
+                        .clipped()
                     } else {
                         Image(systemName: item.kind == .video ? "film" : "photo")
                             .font(.title2)

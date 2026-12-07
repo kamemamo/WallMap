@@ -103,6 +103,7 @@ final class AppModel {
     @ObservationIgnored private var lastUndoKey: String?
     @ObservationIgnored private var lastUndoTime: TimeInterval = 0
     @ObservationIgnored private var screenObserver: NSObjectProtocol?
+    @ObservationIgnored private var cachedMediaPanel: NSOpenPanel?
 
     init() {
         do {
@@ -198,7 +199,8 @@ final class AppModel {
     /// 選択中の項目の、ドラッグできる点（キャンバス座標）。
     func handles(for sel: Selection) -> [P2] {
         switch sel {
-        case .surface(let id):
+        // マスを選んでいるときも、その行の投影レイヤーの形を動かせる
+        case .surface(let id), .clip(let id, _):
             guard let i = surfaceIndex(id) else { return [] }
             let s = project.surfaces[i]
             switch editMode {
@@ -210,24 +212,20 @@ final class AppModel {
         case .mask(let id):
             guard let i = maskIndex(id) else { return [] }
             return project.masks[i].points
-        case .clip:
-            return []
         }
     }
 
     func handleTarget(_ sel: Selection, _ index: Int) -> DragTarget? {
         switch sel {
-        case .surface(let id): editMode == .corners ? .surfaceCorner(id, index) : .meshPoint(id, index)
+        case .surface(let id), .clip(let id, _): editMode == .corners ? .surfaceCorner(id, index) : .meshPoint(id, index)
         case .mask(let id): .maskPoint(id, index)
-        case .clip: nil
         }
     }
 
     func moveTarget(_ sel: Selection) -> DragTarget? {
         switch sel {
-        case .surface(let id): .moveSurface(id)
+        case .surface(let id), .clip(let id, _): .moveSurface(id)
         case .mask(let id): .moveMask(id)
-        case .clip: nil
         }
     }
 
@@ -239,12 +237,14 @@ final class AppModel {
         }
     }
 
-    /// 上に描かれているものから順に当たり判定する。
+    /// 上に描かれているものから順に当たり判定する。隠しているものは選べないが、
+    /// グリッドやサイドバーで選んでいる投影レイヤーだけは隠していても選べる（ガイドが出ているので）。
     func hitTest(_ p: P2) -> Selection? {
         for m in project.masks.reversed() where m.visible && pointInPolygon(p, m.points) {
             return .mask(m.id)
         }
-        for s in project.surfaces.reversed() where s.visible {
+        let current = highlightedSurfaceID
+        for s in project.surfaces.reversed() where s.visible || s.id == current {
             if pointInPolygon(p, renderer.cachedMesh(for: s).outline) { return .surface(s.id) }
         }
         return nil
@@ -540,11 +540,25 @@ final class AppModel {
         case cell(UUID, Int)
     }
 
+    /// 素材を選ぶウインドウ。中身は macOS の別プロセスが描くので作るたびに時間がかかる。
+    /// 1つを使い回し、起動直後に作っておく（prepareMediaPanel）。
+    private var mediaPanel: NSOpenPanel {
+        if let p = cachedMediaPanel { return p }
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.image, .movie, .video]
+        p.allowsMultipleSelection = true
+        p.message = "動画・画像を選んでください"
+        cachedMediaPanel = p
+        return p
+    }
+
+    /// 素材を選ぶウインドウを先に用意しておく（最初に開くときの待ち時間を減らす）。
+    func prepareMediaPanel() {
+        _ = mediaPanel
+    }
+
     func importMedia(to target: MediaTarget = .library) {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image, .movie, .video]
-        panel.allowsMultipleSelection = true
-        panel.message = "動画・画像を選んでください"
+        let panel = mediaPanel
         guard panel.runModal() == .OK else { return }
         addMedia(urls: panel.urls, to: target)
     }

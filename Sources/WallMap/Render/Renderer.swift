@@ -366,8 +366,6 @@ final class Renderer {
         let px = Double(pointScale)
         let project = model.project
 
-        let selectedColor = SIMD4<Float>(0.15, 0.8, 1.0, 1.0)
-        let idleColor = SIMD4<Float>(1, 1, 1, 0.35)
         let meshColor = SIMD4<Float>(1.0, 0.85, 0.2, 0.7)
         let maskColor = SIMD4<Float>(1.0, 0.3, 0.45, 0.9)
 
@@ -380,9 +378,11 @@ final class Renderer {
             guard let mesh = meshes[s.id] else { continue }
             let selected = model.highlightedSurfaceID == s.id
             if !selected && !s.visible { continue }
-            b.polyline(mesh.outline, closed: true, width: (selected ? 2 : 1) * px,
-                       color: selected ? selectedColor : idleColor)
-            if selected && model.editMode == .mesh && model.selection == .surface(s.id) {
+            // 投影レイヤーごとの「ガイドの色」で描く。選んでいないものは薄く
+            var color = s.color.simd
+            color.w = selected ? 1 : 0.45
+            b.polyline(mesh.outline, closed: true, width: (selected ? 2.5 : 1) * px, color: color)
+            if selected && model.editMode == .mesh {
                 for line in s.meshLines() {
                     b.polyline(line, closed: false, width: 1 * px, color: meshColor)
                 }

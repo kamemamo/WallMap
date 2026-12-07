@@ -140,9 +140,12 @@ private struct MediaThumbnail: View {
         ZStack {
             Color.black.opacity(0.6)
             if let image = model.thumbnails.images[item.id] {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFill()
+                Color.clear.overlay {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
+                .clipped()
             } else {
                 Image(systemName: item.kind == .video ? "film" : "photo")
                     .foregroundStyle(.white.opacity(0.6))

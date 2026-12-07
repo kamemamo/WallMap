@@ -26,6 +26,11 @@ struct EditorView: View {
             .toolbar { EditorToolbar() }
         }
         .navigationTitle(model.projectURL?.deletingPathExtension().lastPathComponent ?? "WallMap")
+        .task {
+            // 素材を選ぶウインドウを先に用意しておく（画面が出てから少し待って、起動を遅らせない）
+            try? await Task.sleep(for: .seconds(1))
+            model.prepareMediaPanel()
+        }
         .alert("WallMap", isPresented: Binding(
             get: { model.alertMessage != nil },
             set: { if !$0 { model.alertMessage = nil } }
